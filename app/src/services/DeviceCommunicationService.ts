@@ -436,7 +436,14 @@ export class DeviceCommunicationService {
       try {
         const { BluetoothService } = require('./bluetoothService');
         const { BleProtocol } = require('./protocol');
-        const ackPayload = BleProtocol.formatAckEmergency(eventId);
+        const { SecureTokenStorage } = require('../utils/secureTokenStorage');
+        const targetDevId = deviceId || this.currentDeviceId || 'WSG-000001';
+        const token = await SecureTokenStorage.getDeviceToken(targetDevId, [
+          this.currentDeviceId,
+          'WSG-000001',
+          'WSG001',
+        ]);
+        const ackPayload = BleProtocol.formatAckEmergency(eventId, token || undefined);
         await BluetoothService.sendCommand(null, JSON.parse(ackPayload));
       } catch (bleErr) {
         console.log('[DeviceCommunicationService] BLE ack send note (may be offline/Wi-Fi):', bleErr);
@@ -491,6 +498,23 @@ export class DeviceCommunicationService {
       console.warn('Backend acknowledge error:', err);
       return false;
     }
+  }
+
+  /**
+   * Trigger Test Emergency sequence on the device over BLE (authenticated with pairing token).
+   * Verifies pairing token, sends TEST_EMERGENCY command, and awaits genuine firmware event.
+   */
+  public async triggerTestEmergency(): Promise<boolean> {
+    const { BluetoothService } = require('./bluetoothService');
+    return await BluetoothService.triggerTestEmergency();
+  }
+
+  /**
+   * Cancel Test Emergency sequence on the device over BLE.
+   */
+  public async cancelTestEmergency(): Promise<boolean> {
+    const { BluetoothService } = require('./bluetoothService');
+    return await BluetoothService.cancelTestEmergency();
   }
 
   /**

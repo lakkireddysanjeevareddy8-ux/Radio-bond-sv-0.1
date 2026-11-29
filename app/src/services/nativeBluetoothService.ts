@@ -501,6 +501,18 @@ class NativeBluetoothServiceClass {
           await char.writeWithResponse(b64);
           logger.info('BLE_WRITE', `writeWithResponse SUCCESS on ${char.uuid}`);
         } catch (error: any) {
+          if (char.isWritableWithoutResponse) {
+            logger.warn('BLE_WRITE', `writeWithResponse failed on ${char.uuid}, falling back to writeWithoutResponse`, logger.serializeError(error));
+            try {
+              await char.writeWithoutResponse(b64);
+              logger.info('BLE_WRITE', `writeWithoutResponse fallback SUCCESS on ${char.uuid}`);
+              return;
+            } catch (fallbackErr: any) {
+              logger.error('BLE_WRITE', `writeWithoutResponse fallback also FAILED on ${char.uuid}`, logger.serializeError(fallbackErr));
+              console.error('[NativeBLE] FALLBACK WRITE FAILED', char.uuid, fallbackErr);
+              throw fallbackErr;
+            }
+          }
           logger.error('BLE_WRITE', `writeWithResponse FAILED on ${char.uuid}`, logger.serializeError(error));
           console.error('[NativeBLE] WRITE FAILED', char.uuid, error);
           throw error;

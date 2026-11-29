@@ -916,7 +916,7 @@ export const AddDeviceSearchScreen: React.FC<AddDeviceSearchScreenProps> = ({
       ) {
         if (data.token && (targetDevice?.id || connectedSession?.device?.id)) {
           const mainId = targetDevice?.id || connectedSession?.device?.id || 'wsg-01';
-          const aliases = [connectedSession?.device?.id, connectedSession?.device?.name, data.device_id, targetDevice?.id].filter(Boolean);
+          const aliases = [connectedSession?.device?.id, connectedSession?.device?.name, data.device_id, targetDevice?.id, 'WSG-000001', 'WSG001'].filter(Boolean);
           SecureTokenStorage.saveDeviceToken(mainId, String(data.token).trim(), aliases).catch(() => {});
         }
         const normStatus = String(data.status || '').toUpperCase();

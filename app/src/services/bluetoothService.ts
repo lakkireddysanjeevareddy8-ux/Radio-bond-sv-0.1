@@ -62,6 +62,7 @@ export type BluetoothErrorCode =
   | 'AUTH_FAILED'
   | 'UNAUTHORIZED'
   | 'RATE_LIMITED'
+  | 'TEST_TIMEOUT'
   | 'UNKNOWN_ERROR';
 
 export class BluetoothError extends Error {
@@ -158,11 +159,26 @@ export class BluetoothService {
       'SET_CONFIG',
       'TEST_EMERGENCY',
       'CANCEL_TEST',
+      'ACK_EMERGENCY',
       'SET_PAIRING_TOKEN',
     ];
 
-    if (protectedCmds.includes(commandCopy.cmd) && !commandCopy.token && targetSession?.device?.id) {
-      const storedToken = await SecureTokenStorage.getDeviceToken(targetSession.device.id);
+    if (protectedCmds.includes(commandCopy.cmd) && !commandCopy.token) {
+      const devId = targetSession?.device?.id || 'WSG-000001';
+      const fallbackIds = [
+        targetSession?.device?.name,
+        'WSG-000001',
+        'WSG001',
+      ];
+      try {
+        const { useDeviceStore } = require('../store/useDeviceStore');
+        const activeDevId = useDeviceStore.getState().activeDeviceId;
+        if (activeDevId) fallbackIds.push(activeDevId);
+        const configuredId = useAppStore.getState().deviceConfig?.deviceId;
+        if (configuredId) fallbackIds.push(configuredId);
+      } catch {}
+
+      const storedToken = await SecureTokenStorage.getDeviceToken(devId, fallbackIds);
       if (storedToken) {
         commandCopy.token = storedToken;
         if (commandCopy.cmd === 'SET_PAIRING_TOKEN' && !commandCopy.current_token) {
@@ -1088,7 +1104,7 @@ export class BluetoothService {
     let effectiveToken = token?.trim();
     const devId = targetSession.device.id;
     const devName = targetSession.device.name;
-    const fallbackIds = [devName];
+    const fallbackIds = [devName, 'WSG-000001', 'WSG001'];
     try {
       const { useDeviceStore } = require('../store/useDeviceStore');
       const activeDevId = useDeviceStore.getState().activeDeviceId;
@@ -1185,7 +1201,11 @@ export class BluetoothService {
               resp.message || 'ESP32 rate limit reached. Please wait before triggering another emergency test.'
             )
           );
-        } else if (normStatus === 'TEST_EMERGENCY' || normEvent === 'TEST_EMERGENCY') {
+        } else if (
+          normStatus === 'TEST_EMERGENCY' ||
+          normEvent === 'TEST_EMERGENCY' ||
+          (normStatus === 'ALARM' && Boolean(resp.is_test))
+        ) {
           clearTimeout(watcherTimeout);
           unsub();
           resolve();
@@ -1194,8 +1214,13 @@ export class BluetoothService {
 
       watcherTimeout = setTimeout(() => {
         unsub();
-        resolve(); // proceed if firmware accepts without early error
-      }, 3500);
+        reject(
+          new BluetoothError(
+            'TEST_TIMEOUT',
+            'WSG-01 did not acknowledge TEST_EMERGENCY within 5 seconds. Please ensure the device is connected and within range.'
+          )
+        );
+      }, 5000);
     });
 
     try {
@@ -1240,7 +1265,7 @@ export class BluetoothService {
     let effectiveToken = token?.trim();
     const devId = targetSession.device.id;
     const devName = targetSession.device.name;
-    const fallbackIds = [devName];
+    const fallbackIds = [devName, 'WSG-000001', 'WSG001'];
     try {
       const { useDeviceStore } = require('../store/useDeviceStore');
       const activeDevId = useDeviceStore.getState().activeDeviceId;
@@ -1363,7 +1388,7 @@ export class BluetoothService {
 
     // If device revealed pairing token during first-pairing window, save securely in SecureStore
     if (parsed?.token && typeof parsed.token === 'string' && session?.device?.id) {
-      const aliases = [session.device.name, parsed.device_id, parsed.deviceId].filter(Boolean);
+      const aliases = [session.device.name, parsed.device_id, parsed.deviceId, 'WSG-000001', 'WSG001'].filter(Boolean);
       SecureTokenStorage.saveDeviceToken(session.device.id, parsed.token.trim(), aliases).catch((stErr) => {
         logger.error('SECURE_STORE', `Could not save device token for ${session.device.id}`, logger.serializeError(stErr));
       });

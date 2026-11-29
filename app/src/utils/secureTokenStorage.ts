@@ -129,18 +129,20 @@ export const SecureTokenStorage = {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        const { data: devRow } = await supabase
+        // Query by any candidate ID in user's registered devices
+        const { data: devRows } = await supabase
           .from('devices')
-          .select('device_token')
-          .eq('id', deviceId)
-          .eq('owner_user_id', user.id)
-          .maybeSingle();
+          .select('id, device_token')
+          .in('id', candidateIds)
+          .eq('owner_user_id', user.id);
 
-        if (devRow?.device_token && devRow.device_token.trim().length > 0) {
-          const recovered = devRow.device_token.trim();
+        const matchedRow = devRows?.find((r: any) => r?.device_token && r.device_token.trim().length > 0);
+        if (matchedRow?.device_token) {
+          const recovered = matchedRow.device_token.trim();
           await this.saveDeviceToken(deviceId, recovered, fallbackIds?.filter(Boolean) as string[], false);
           logger.info('SECURE_STORE', `Recovered pairing token from cloud for device: ${deviceId}`, {
             deviceId,
+            matchedRecordId: matchedRow.id,
             tokenPresent: true,
             tokenLength: recovered.length,
           });

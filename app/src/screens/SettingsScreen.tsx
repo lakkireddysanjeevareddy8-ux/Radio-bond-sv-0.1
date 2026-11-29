@@ -30,6 +30,7 @@ import { useContactStore } from '../store/useContactStore';
 import { EmergencyPushService } from '../services/EmergencyPushService';
 import { EmergencySoundService } from '../services/EmergencySoundService';
 import { BluetoothService } from '../services/bluetoothService';
+import { deviceService } from '../services/DeviceCommunicationService';
 import { DeviceConfig } from '../types';
 import { SafetySetupScreen } from './SafetySetupScreen';
 import { ManageTrustedContactsScreen } from './ManageTrustedContactsScreen';
@@ -166,8 +167,8 @@ export const SettingsScreen: React.FC = () => {
     setIsTestRunning(true);
 
     try {
-      console.log('[Settings] Triggering real TEST_EMERGENCY over BLE GATT...');
-      await BluetoothService.triggerTestEmergency();
+      console.log('[Settings] Triggering real TEST_EMERGENCY over BLE GATT via DeviceCommunicationService...');
+      await deviceService.triggerTestEmergency();
       console.log('[Settings] TEST_EMERGENCY command successfully sent to ESP32. Awaiting real device event notification...');
       // Note: The emergency alert UI will be activated when the ESP32 generates and notifies TEST_EMERGENCY over BLE.
     } catch (err: any) {
@@ -214,6 +215,8 @@ export const SettingsScreen: React.FC = () => {
           [{ text: 'OK' }]
         );
       }
+    } finally {
+      setIsTestRunning(false);
     }
   };
 
