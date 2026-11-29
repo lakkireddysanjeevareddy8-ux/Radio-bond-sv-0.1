@@ -710,6 +710,11 @@ export const AddDeviceSearchScreen: React.FC<AddDeviceSearchScreenProps> = ({
   };
 
   const handleStartWifiScan = async () => {
+    if (isScanningWifi) {
+      logger.info('WIFI_SETUP', 'Wi-Fi scan already in progress; ignoring duplicate request');
+      return;
+    }
+
     if (wifiScanTimeoutRef.current) {
       clearTimeout(wifiScanTimeoutRef.current);
       wifiScanTimeoutRef.current = null;
@@ -717,7 +722,14 @@ export const AddDeviceSearchScreen: React.FC<AddDeviceSearchScreenProps> = ({
     setIsScanningWifi(true);
     setWifiScanTimedOut(false);
 
+    // Make sure we are subscribed to status notifications before issuing SCAN_WIFI
     if (connectedSession) {
+      try {
+        BluetoothService.startDeviceEventMonitoring(connectedSession);
+      } catch (subErr) {
+        logger.warn('WIFI_SETUP', 'Failed to ensure BLE status subscription before scan', logger.serializeError(subErr));
+      }
+
       try {
         logger.info('WIFI_SETUP', 'Triggering SCAN_WIFI');
         await BluetoothService.sendCommand(connectedSession, { cmd: 'SCAN_WIFI' });
@@ -725,14 +737,17 @@ export const AddDeviceSearchScreen: React.FC<AddDeviceSearchScreenProps> = ({
         logger.warn('WIFI_SETUP', 'SCAN_WIFI send error', logger.serializeError(err));
         setIsScanningWifi(false);
       }
+    } else {
+      logger.warn('WIFI_SETUP', 'Cannot send SCAN_WIFI: no active BLE session');
+      setIsScanningWifi(false);
     }
 
-    // 10-second scan timeout (Requirement 6)
+    // 14-second scan timeout (generous bounded window for ESP32 async scan + BLE emission)
     wifiScanTimeoutRef.current = setTimeout(() => {
-      logger.warn('WIFI_SETUP', 'SCAN_WIFI 10-second timeout reached');
+      logger.warn('WIFI_SETUP', 'SCAN_WIFI 14-second timeout reached');
       setIsScanningWifi(false);
       setWifiScanTimedOut(true);
-    }, 10000);
+    }, 14000);
   };
 
   const startReconnectPolling = (savedNetwork: string) => {

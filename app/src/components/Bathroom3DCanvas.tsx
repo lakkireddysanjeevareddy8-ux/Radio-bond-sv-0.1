@@ -246,7 +246,47 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
   const deviceScreenPosRef = useRef(deviceScreenPos);
   deviceScreenPosRef.current = deviceScreenPos;
 
-  // Helper to get 2D projected coordinates of the 4 wall centers
+  // Helper to get 2D projected coordinates of the 4 wall centers and wall vector axes
+  const getWallProjectionMetrics = (
+    dims: BathroomDimensions,
+    cam: CameraOptions,
+    w: number,
+    h: number,
+    wall: DoorWall
+  ) => {
+    const halfW = dims.width / 2;
+    const halfL = dims.length / 2;
+    const midH = 1.8;
+
+    // Get 3D start point (ratio 0.0) and end point (ratio 1.0) along the wall
+    let pStart: { x: number; y: number; z: number };
+    let pEnd: { x: number; y: number; z: number };
+
+    switch (wall) {
+      case 'TOP': // Front wall: from left (-halfW) to right (+halfW) at y = +halfL
+        pStart = { x: -halfW, y: halfL, z: midH };
+        pEnd = { x: halfW, y: halfL, z: midH };
+        break;
+      case 'BOTTOM': // Back wall: from left (-halfW) to right (+halfW) at y = -halfL
+        pStart = { x: -halfW, y: -halfL, z: midH };
+        pEnd = { x: halfW, y: -halfL, z: midH };
+        break;
+      case 'LEFT': // Left wall: from back (-halfL) to front (+halfL) at x = -halfW
+        pStart = { x: -halfW, y: -halfL, z: midH };
+        pEnd = { x: -halfW, y: halfL, z: midH };
+        break;
+      case 'RIGHT': // Right wall: from back (-halfL) to front (+halfL) at x = +halfW
+        pStart = { x: halfW, y: -halfL, z: midH };
+        pEnd = { x: halfW, y: halfL, z: midH };
+        break;
+    }
+
+    const projStart = Bathroom3DMath.projectPoint(pStart, cam, w, h);
+    const projEnd = Bathroom3DMath.projectPoint(pEnd, cam, w, h);
+
+    return { projStart, projEnd };
+  };
+
   const getProjectedWallCenters = (
     dims: BathroomDimensions,
     cam: CameraOptions,
@@ -265,7 +305,10 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
     };
   };
 
-  // Touch / Drag PanResponder: handles both device drag-and-drop and 3D orbital camera
+  // Track initial ratio when dragging starts
+  const startOffsetRatioRef = useRef(device.offsetRatio);
+
+  // Touch / Drag PanResponder: locks current wall and adjusts local horizontal position & mounting height
   const panResponder = useMemo(
     () =>
       PanResponder.create({
@@ -275,6 +318,7 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
           const { locationX, locationY } = evt.nativeEvent;
           startTouchRef.current = { x: locationX, y: locationY };
           startHeightRef.current = deviceRef.current.mountingHeight;
+          startOffsetRatioRef.current = deviceRef.current.offsetRatio;
 
           // Check if touch is on or near the WSG-01 device (within 48px radius)
           const devX = deviceScreenPosRef.current.x;
@@ -284,6 +328,8 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
           if (distToDev <= 48) {
             isDraggingDeviceRef.current = true;
             setIsDraggingDevice(true);
+            // STABLE WALL LOCK: Always lock to the currently configured wall during drag.
+            // Never switch walls based on nearest distance while dragging!
             dragHoverWallRef.current = deviceRef.current.wall;
             setDragHoverWall(deviceRef.current.wall);
           } else {
@@ -301,75 +347,92 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
         },
         onPanResponderMove: (_, gestureState) => {
           if (isDraggingDeviceRef.current) {
-            // Dragging WSG-01 device horizontally across walls & vertically along height
-            const curTouchX = startTouchRef.current.x + gestureState.dx;
-            const curTouchY = startTouchRef.current.y + gestureState.dy;
+            // Dragging WSG-01 device strictly along locked wall local coordinates
+            const lockedWall = deviceRef.current.wall;
+            const dims = dimensionsRef.current;
+            const wallLength = lockedWall === 'TOP' || lockedWall === 'BOTTOM' ? dims.width : dims.length;
 
-            const wallCenters = getProjectedWallCenters(
-              dimensionsRef.current,
+            // Project wall vector in screen space
+            const { projStart, projEnd } = getWallProjectionMetrics(
+              dims,
               cameraRef.current,
               layoutWidth,
-              effectiveHeight
+              effectiveHeight,
+              lockedWall
             );
 
-            // Find nearest wall to current touch position
-            let closestWall: DoorWall = deviceRef.current.wall;
-            let minDist = Infinity;
-            (['TOP', 'BOTTOM', 'LEFT', 'RIGHT'] as DoorWall[]).forEach((w) => {
-              const d = Math.hypot(curTouchX - wallCenters[w].x, curTouchY - wallCenters[w].y);
-              if (d < minDist) {
-                minDist = d;
-                closestWall = w;
-              }
-            });
+            const dxWall = projEnd.x - projStart.x;
+            const dyWall = projEnd.y - projStart.y;
+            const wallScreenLengthSq = dxWall * dxWall + dyWall * dyWall;
 
-            // Update target wall hover state
-            if (closestWall !== dragHoverWallRef.current) {
-              dragHoverWallRef.current = closestWall;
-              setDragHoverWall(closestWall);
-            }
-
-            // Calculate horizontal offset ratio along the targeted wall
-            let ratio = 0.5;
-            if (closestWall === 'TOP' || closestWall === 'BOTTOM') {
-              ratio = 0.5 + (curTouchX - wallCenters[closestWall].x) / (layoutWidth * 0.35);
+            let deltaRatio = 0;
+            if (wallScreenLengthSq > 20) {
+              // Project finger delta (dx, dy) onto the wall's projected vector in 2D screen space
+              const dot = gestureState.dx * dxWall + gestureState.dy * dyWall;
+              deltaRatio = dot / wallScreenLengthSq;
             } else {
-              ratio = 0.5 + (curTouchY - wallCenters[closestWall].y) / (effectiveHeight * 0.35);
+              // Fallback if degenerate perspective
+              deltaRatio = gestureState.dx / (layoutWidth * 0.4);
             }
-            ratio = Math.max(0.12, Math.min(0.88, ratio));
+
+            // Physical WSG-01 device dimension margin (device width ~12cm = ~0.06m half-extent)
+            // Clamping margin to allow smooth movement near corners without exiting wall boundary
+            const deviceMarginMeters = 0.10;
+            const minRatio = Math.max(0.04, deviceMarginMeters / wallLength);
+            const maxRatio = Math.min(0.96, 1.0 - (deviceMarginMeters / wallLength));
+
+            let candidateRatio = startOffsetRatioRef.current + deltaRatio;
+            candidateRatio = Math.max(minRatio, Math.min(maxRatio, candidateRatio));
+            candidateRatio = Math.round(candidateRatio * 100) / 100;
 
             // Calculate vertical mounting height adjustment from dy (dragging up increases height)
-            const heightSensitivity = 0.007;
+            const heightSensitivity = 0.006;
             const deltaH = -gestureState.dy * heightSensitivity;
-            const minH = 0.9;
-            const maxH = Math.max(1.8, dimensionsRef.current.height - 0.2);
+            const minH = 0.8;
+            const maxH = Math.max(1.8, dims.height - 0.15);
             const nextH = Math.round(Math.max(minH, Math.min(maxH, startHeightRef.current + deltaH)) * 10) / 10;
 
-            // Check if this position is directly on the door itself (not forbidden on the rest of the wall)
+            // Check if this position collides with the door
             const isOnDoor = BathroomPlacementEngine.isPlacementOnDoor(
-              dimensionsRef.current,
+              dims,
               doorRef.current,
-              { wall: closestWall, offsetRatio: ratio, mountingHeight: nextH }
+              { wall: lockedWall, offsetRatio: candidateRatio, mountingHeight: nextH }
             );
 
+            // Check if this position collides with the window
+            const isOnWindow = (() => {
+              if (windowConfig.wall !== lockedWall) return false;
+              const winWidth = windowConfig.width || 0.7;
+              const winHeight = windowConfig.height || 0.8;
+              const winElev = windowConfig.elevation || 1.4;
+              const winPosRatio = windowConfig.positionRatio ?? 0.8;
+              const halfWinRatio = (winWidth / wallLength) / 2;
+
+              const isWithinHoriz = Math.abs(candidateRatio - winPosRatio) <= halfWinRatio + 0.04;
+              const isWithinVert = nextH >= winElev - 0.1 && nextH <= winElev + winHeight + 0.1;
+              return isWithinHoriz && isWithinVert;
+            })();
+
             if (isOnDoor) {
-              setDoorWarning(
-                `⚠️ The gadget cannot be placed on the door! Move beside or above the door.`
-              );
+              setDoorWarning('⚠️ Gadget cannot be placed on the door panel! Reposition beside or above.');
+            } else if (isOnWindow) {
+              setDoorWarning('⚠️ Gadget cannot be mounted inside the window area! Reposition beside.');
             } else {
               setDoorWarning(null);
             }
 
-            // Use placement engine and apply both horizontal ratio and vertical height
-            const optimal = BathroomPlacementEngine.getBestPlacementForWall(
-              dimensionsRef.current,
-              doorRef.current,
-              closestWall
-            );
-            optimal.offsetRatio = Math.round(ratio * 20) / 20;
-            optimal.mountingHeight = nextH;
+            // Keep device orientation strictly facing inward into bathroom
+            const inwardNormal = Bathroom3DMath.getInwardWallNormal(lockedWall);
+            const defaultYaw = Math.round(deviceRef.current.yawAngleDeg || 0);
 
-            onDeviceChangeRef.current?.(optimal);
+            onDeviceChangeRef.current?.({
+              ...deviceRef.current,
+              wall: lockedWall,
+              offsetRatio: candidateRatio,
+              mountingHeight: nextH,
+              yawAngleDeg: defaultYaw,
+              pitchAngleDeg: deviceRef.current.pitchAngleDeg ?? -10,
+            });
             return;
           }
 
@@ -773,7 +836,97 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
           </View>
         )}
 
-        {/* Row B: 3D Toolbar & Camera Actions */}
+        {/* Row B: Horizontal Position & Mounting Height Fine Controls */}
+        <View style={styles.finePlacementSection}>
+          <View style={styles.finePlacementRow}>
+            <Text style={styles.finePlacementLabel}>
+              Position along {formatWallName(device.wall)} Wall: {Math.round(device.offsetRatio * 100)}%
+            </Text>
+            <View style={styles.finePlacementButtonGroup}>
+              <TouchableOpacity
+                style={styles.finePlacementBtn}
+                onPress={() => {
+                  const dims = dimensions;
+                  const wallLen = device.wall === 'TOP' || device.wall === 'BOTTOM' ? dims.width : dims.length;
+                  const minRatio = Math.max(0.04, 0.10 / wallLen);
+                  const newRatio = Math.max(minRatio, Math.round((device.offsetRatio - 0.05) * 100) / 100);
+                  onDeviceChange?.({ ...device, offsetRatio: newRatio });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Nudge device left"
+              >
+                <Text style={styles.finePlacementBtnText}>◀ Left</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.finePlacementBtn, styles.finePlacementBtnCenter]}
+                onPress={() => {
+                  onDeviceChange?.({ ...device, offsetRatio: 0.5 });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Center device on wall"
+              >
+                <Text style={styles.finePlacementBtnTextCenter}>Center (50%)</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.finePlacementBtn}
+                onPress={() => {
+                  const dims = dimensions;
+                  const wallLen = device.wall === 'TOP' || device.wall === 'BOTTOM' ? dims.width : dims.length;
+                  const maxRatio = Math.min(0.96, 1.0 - (0.10 / wallLen));
+                  const newRatio = Math.min(maxRatio, Math.round((device.offsetRatio + 0.05) * 100) / 100);
+                  onDeviceChange?.({ ...device, offsetRatio: newRatio });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Nudge device right"
+              >
+                <Text style={styles.finePlacementBtnText}>Right ▶</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={[styles.finePlacementRow, { marginTop: 6 }]}>
+            <Text style={styles.finePlacementLabel}>
+              Mounting Height: {device.mountingHeight.toFixed(1)}m from floor
+            </Text>
+            <View style={styles.finePlacementButtonGroup}>
+              <TouchableOpacity
+                style={styles.finePlacementBtn}
+                onPress={() => {
+                  const newHeight = Math.max(0.8, Math.round((device.mountingHeight - 0.1) * 10) / 10);
+                  onDeviceChange?.({ ...device, mountingHeight: newHeight });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Decrease mounting height"
+              >
+                <Text style={styles.finePlacementBtnText}>▼ -0.1m</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.finePlacementBtn, styles.finePlacementBtnCenter]}
+                onPress={() => {
+                  onDeviceChange?.({ ...device, mountingHeight: 1.8 });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Set standard 1.8m height"
+              >
+                <Text style={styles.finePlacementBtnTextCenter}>Standard (1.8m)</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.finePlacementBtn}
+                onPress={() => {
+                  const maxH = Math.max(1.8, dimensions.height - 0.15);
+                  const newHeight = Math.min(maxH, Math.round((device.mountingHeight + 0.1) * 10) / 10);
+                  onDeviceChange?.({ ...device, mountingHeight: newHeight });
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Increase mounting height"
+              >
+                <Text style={styles.finePlacementBtnText}>▲ +0.1m</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+
+        {/* Row C: 3D Toolbar & Camera Actions */}
         {isMobile ? (
           <View style={styles.mobileToolbarContainer}>
             {/* Mobile Tier 1: View Mode Status & Framing */}
@@ -1477,5 +1630,61 @@ const styles = StyleSheet.create({
     fontSize: 9.5,
     fontWeight: '600',
     color: '#E2E8F0',
+  },
+  // Fine placement adjustment styling
+  finePlacementSection: {
+    backgroundColor: '#1E293B',
+    borderRadius: borderRadius.md,
+    padding: 8,
+    borderWidth: 1,
+    borderColor: '#334155',
+  },
+  finePlacementRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  finePlacementLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#CBD5E1',
+  },
+  finePlacementButtonGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  finePlacementBtn: {
+    backgroundColor: '#334155',
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: borderRadius.sm,
+    borderWidth: 1,
+    borderColor: '#475569',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 28,
+    ...(Platform.OS === 'web'
+      ? ({
+          cursor: 'pointer',
+          userSelect: 'none',
+        } as any)
+      : null),
+  },
+  finePlacementBtnCenter: {
+    backgroundColor: 'rgba(56, 189, 248, 0.15)',
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+  },
+  finePlacementBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#E2E8F0',
+  },
+  finePlacementBtnTextCenter: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#38BDF8',
   },
 });
