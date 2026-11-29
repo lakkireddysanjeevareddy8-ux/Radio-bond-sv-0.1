@@ -348,22 +348,44 @@ void handleBleCommand(const String &raw) {
     notifyCharacteristic(statusCharacteristic, "{\"status\":\"PONG\"}");
     return;
   }
+if (cmd == "GET_STATUS") {
+  bool pairingOpen = isPairingWindowOpen();
 
-  if (cmd == "GET_STATUS") {
-    bool pairingOpen = isPairingWindowOpen();
-    String extra = "\"wifi_state\":\"" +
-      String(WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED") +
-      "\",\"ip\":\"" + (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("")) +
-      "\",\"ssid\":\"" + savedSSID +
-      "\",\"pairing_active\":" + String(pairingOpen ? "true" : "false");
-    if (pairingOpen) {
-      extra += ",\"token\":\"" + deviceToken + "\"";
-    }
-    sendStatus(WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED", extra);
-    if (pairingOpen) statusCharacteristic->setValue("{\"status\":\"PAIRING_RESPONSE_SENT\"}");
-    return;
+  StaticJsonDocument<384> response;
+
+  response["type"] = "status";
+  response["status"] =
+      WiFi.status() == WL_CONNECTED
+      ? "CONNECTED" : "DISCONNECTED";
+
+  response["device_id"] = DEVICE_ID;
+  response["protocol"] = PROTOCOL_VERSION;
+  response["fw"] = FIRMWARE_VERSION;
+  response["pairing_active"] = pairingOpen;
+
+  if (pairingOpen) {
+    response["token"] = deviceToken;
   }
 
+  String payload;
+  serializeJson(response, payload);
+
+  Serial.printf("[BLE] Status payload: %u bytes\n",
+                (unsigned)payload.length());
+
+  notifyCharacteristic(statusCharacteristic, payload);
+
+  // Prevent the secret from remaining readable.
+  if (pairingOpen) {
+    response.remove("token");
+    payload = "";
+    serializeJson(response, payload);
+    statusCharacteristic->setValue(payload.c_str());
+  }
+
+  return;
+
+}
   if (cmd == "PROV_WIFI") {
     if (doc["ssid"].isNull() || (doc["pass"].isNull() && doc["password"].isNull())) {
       sendError("NO_SSID", "SSID or password missing", "PROV_WIFI");
