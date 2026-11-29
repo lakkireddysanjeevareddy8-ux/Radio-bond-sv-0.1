@@ -280,7 +280,28 @@ class EmergencySoundServiceClass {
     this.playEmergencySiren();
     this.startContinuousVibration();
 
-    // 2. Format title and body according to user requirements
+    // 2. Trigger Native Android Full-Screen Alert & USAGE_ALARM engine if on Android
+    if (Platform.OS === 'android') {
+      try {
+        const { NativeModules } = require('react-native');
+        if (NativeModules.WSGForegroundService && typeof NativeModules.WSGForegroundService.launchFullScreenAlert === 'function') {
+          NativeModules.WSGForegroundService.launchFullScreenAlert(
+            eventId || `emg_${Date.now()}`,
+            event.deviceName || 'Washroom Safety Guardian',
+            event.deviceId || 'WSG-01',
+            (event.metadata?.room as string) || (event as any).room || 'Washroom',
+            event.trigger || 'Emergency Detected',
+            Boolean(event.isTestAlert)
+          ).catch((e: any) => {
+            console.warn('[EmergencySoundService] Native launchFullScreenAlert error:', e);
+          });
+        }
+      } catch (nativeErr) {
+        console.warn('[EmergencySoundService] Native full screen intent trigger error:', nativeErr);
+      }
+    }
+
+    // 3. Format title and body according to user requirements
     const isTest = Boolean(event.isTestAlert);
     const title = isTest
       ? '🚨 TEST EMERGENCY ALERT'
@@ -540,6 +561,16 @@ class EmergencySoundServiceClass {
    */
   public stopEmergencySiren(): void {
     this.isSirenActive = false;
+
+    // Stop Native Android Alarm Player (USAGE_ALARM)
+    if (Platform.OS === 'android') {
+      try {
+        const { NativeModules } = require('react-native');
+        if (NativeModules.WSGForegroundService && typeof NativeModules.WSGForegroundService.stopEmergencyAlarm === 'function') {
+          NativeModules.WSGForegroundService.stopEmergencyAlarm().catch(() => {});
+        }
+      } catch {}
+    }
 
     // 1. Stop native player
     if (this.nativeAudioPlayer) {

@@ -21,6 +21,7 @@ import { FirmwareUpdateScreen } from '../screens/FirmwareUpdateScreen';
 import { SafetySetupScreen } from '../screens/SafetySetupScreen';
 import { BathroomDesignerScreen } from '../screens/BathroomDesignerScreen';
 import { HardwareDiagnosticsScreen } from '../screens/HardwareDiagnosticsScreen';
+import { EmergencyAlertSettingsScreen } from '../screens/EmergencyAlertSettingsScreen';
 import { colors } from '../utils/theme';
 
 const Tab = createBottomTabNavigator();
@@ -223,6 +224,15 @@ export const AppNavigator = () => {
                 headerShown: true,
                 title: 'Hardware Diagnostics',
                 headerTitle: 'Hardware Diagnostics',
+              }}
+            />
+            <Stack.Screen
+              name="EmergencyAlertSettings"
+              component={EmergencyAlertSettingsScreen}
+              options={{
+                headerShown: true,
+                title: 'Emergency Alert Settings',
+                headerTitle: 'Emergency Alerts',
               }}
             />
           </>

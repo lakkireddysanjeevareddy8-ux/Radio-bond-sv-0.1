@@ -8,9 +8,14 @@
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": true,
+      "bundleIdentifier": "com.sanjuamazing.app",
+      "entitlements": {
+        "com.apple.developer.usernotifications.critical-alerts": true
+      },
       "infoPlist": {
         "UIBackgroundModes": [
-          "bluetooth-central"
+          "bluetooth-central",
+          "remote-notification"
         ],
         "NSBluetoothAlwaysUsageDescription": "Washroom Safety Gadget uses Bluetooth to discover, connect, and maintain life-safety monitoring with your WSG-01 device in the background.",
         "NSBluetoothPeripheralUsageDescription": "Washroom Safety Gadget uses Bluetooth to communicate with your WSG-01 safety device.",

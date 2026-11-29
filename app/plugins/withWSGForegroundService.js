@@ -3,18 +3,18 @@ const fs = require('fs');
 const path = require('path');
 
 /**
- * Expo Config Plugin for WSG-01 connectedDevice Android Foreground Service
+ * Expo Config Plugin for WSG-01 connectedDevice Android Foreground Service & Full-Screen Emergency Alert
  * - Registers WSGConnectedDeviceService in AndroidManifest with foregroundServiceType="connectedDevice"
- * - Sets stopWithTask="false" so service remains active when app is swiped from recent apps
- * - Sets showWhenLocked="true" and turnScreenOn="true" on MainActivity for lock-screen emergency alarms
- * - Automatically injects native Kotlin source files during prebuild
+ * - Registers EmergencyAlertActivity in AndroidManifest with showWhenLocked="true", turnScreenOn="true", excludeFromRecents="true"
+ * - Injects USE_FULL_SCREEN_INTENT, POST_NOTIFICATIONS, VIBRATE, WAKE_LOCK permissions
+ * - Automatically injects native Kotlin source files and raw siren audio resources during prebuild
  */
 module.exports = function withWSGForegroundService(config) {
   // 1. AndroidManifest modifications
   config = withAndroidManifest(config, (config) => {
     const mainApplication = config.modResults.manifest.application[0];
 
-    // Ensure permissions
+    // Ensure required permissions
     const permissions = config.modResults.manifest['uses-permission'] || [];
     const requiredPermissions = [
       'android.permission.FOREGROUND_SERVICE',
@@ -22,6 +22,7 @@ module.exports = function withWSGForegroundService(config) {
       'android.permission.WAKE_LOCK',
       'android.permission.USE_FULL_SCREEN_INTENT',
       'android.permission.POST_NOTIFICATIONS',
+      'android.permission.VIBRATE',
       'android.permission.RECEIVE_BOOT_COMPLETED',
       'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
     ];
@@ -76,6 +77,26 @@ module.exports = function withWSGForegroundService(config) {
       });
     }
 
+    // Register EmergencyAlertActivity
+    if (!mainApplication.activity) {
+      mainApplication.activity = [];
+    }
+    const emergencyActivityName = 'com.sanjuamazing.app.EmergencyAlertActivity';
+    if (!mainApplication.activity.some((a) => a.$['android:name'] === emergencyActivityName || a.$['android:name'] === '.EmergencyAlertActivity')) {
+      mainApplication.activity.push({
+        $: {
+          'android:name': '.EmergencyAlertActivity',
+          'android:exported': 'false',
+          'android:launchMode': 'singleTask',
+          'android:excludeFromRecents': 'true',
+          'android:showWhenLocked': 'true',
+          'android:turnScreenOn': 'true',
+          'android:showForAllUsers': 'true',
+          'android:theme': '@android:style/Theme.Material.NoActionBar.Fullscreen',
+        },
+      });
+    }
+
     // Configure MainActivity for lock-screen alerts
     const activities = mainApplication.activity || [];
     const mainActivity = activities.find(
@@ -90,7 +111,7 @@ module.exports = function withWSGForegroundService(config) {
     return config;
   });
 
-  // 2. Inject Native Kotlin files into android project source directory during prebuild
+  // 2. Inject Native Kotlin files and raw audio resources into android project during prebuild
   config = withDangerousMod(config, [
     'android',
     async (config) => {
@@ -110,14 +131,36 @@ module.exports = function withWSGForegroundService(config) {
         fs.mkdirSync(packageDir, { recursive: true });
       }
 
+      // Copy native Kotlin sources
       const nativeSrcDir = path.join(projectRoot, 'src', 'native-android');
       if (fs.existsSync(nativeSrcDir)) {
         const files = fs.readdirSync(nativeSrcDir);
         files.forEach((file) => {
-          const srcFile = path.join(nativeSrcDir, file);
-          const destFile = path.join(packageDir, file);
-          fs.copyFileSync(srcFile, destFile);
+          if (file.endsWith('.kt') || file.endsWith('.java')) {
+            const srcFile = path.join(nativeSrcDir, file);
+            const destFile = path.join(packageDir, file);
+            fs.copyFileSync(srcFile, destFile);
+          }
         });
+      }
+
+      // Copy bundled siren audio to res/raw
+      const resRawDir = path.join(
+        config.modRequest.platformProjectRoot,
+        'app',
+        'src',
+        'main',
+        'res',
+        'raw'
+      );
+      if (!fs.existsSync(resRawDir)) {
+        fs.mkdirSync(resRawDir, { recursive: true });
+      }
+
+      const sirenAsset = path.join(projectRoot, 'assets', 'emergency_siren.wav');
+      if (fs.existsSync(sirenAsset)) {
+        fs.copyFileSync(sirenAsset, path.join(resRawDir, 'emergency_siren.wav'));
+        fs.copyFileSync(sirenAsset, path.join(resRawDir, 'wsg_siren.wav'));
       }
 
       return config;

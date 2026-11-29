@@ -286,6 +286,8 @@ serve(async (req: Request) => {
           priority: 'high',
           channelId: 'emergency_alerts_v2',
           categoryIdentifier: 'emergency',
+          _displayInForeground: true,
+          interruptionLevel: 'time-sensitive',
           data: {
             type: 'WSG01_EMERGENCY',
             eventId: eventId,
@@ -298,6 +300,18 @@ serve(async (req: Request) => {
             isTestAlert: isTest,
             room: effectiveRoom,
             locationLabel: effectiveRoom,
+            _aps: {
+              'interruption-level': 'time-sensitive',
+              sound: {
+                critical: 1,
+                name: 'emergency_siren.wav',
+                volume: 1.0,
+              },
+            },
+          },
+        });
+      }
+    }
           },
         });
       }

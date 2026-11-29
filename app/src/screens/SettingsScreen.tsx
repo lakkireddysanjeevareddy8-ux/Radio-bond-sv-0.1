@@ -573,17 +573,24 @@ export const SettingsScreen: React.FC = () => {
           style={{ marginTop: spacing.md }}
         >
           {/* Emergency Alert System */}
-          <View style={styles.emergencyChannelHeader}>
+          <TouchableOpacity
+            style={[styles.emergencyChannelHeader, { paddingVertical: spacing.sm }]}
+            onPress={() => (navigation as any).navigate('EmergencyAlertSettings')}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Configure Full-Screen Emergency Alerts & Alarm Volume"
+          >
             <View style={styles.emergencyChannelIconWrap}>
               <ShieldAlert size={20} color="#DC2626" />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={styles.emergencyChannelTitle}>Channel: Emergency Alerts</Text>
+              <Text style={styles.emergencyChannelTitle}>Full-Screen Alerts & USAGE_ALARM</Text>
               <Text style={styles.emergencyChannelSubtitle}>
-                Highest importance alert sound & continuous vibration
+                Bypass silent ringer switch, wake locked screen & configure critical alarm
               </Text>
             </View>
-          </View>
+            <ChevronRight size={18} color="#DC2626" />
+          </TouchableOpacity>
 
           <ToggleRow
             label="Emergency Push Alerts"
