@@ -285,6 +285,7 @@ export const BathroomDesignerScreen: React.FC = () => {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled={true}
       >
         {/* Interactive 3D Viewport (Always visible for real-time visual feedback) */}
         <View style={styles.viewportCard}>

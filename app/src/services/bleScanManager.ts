@@ -9,6 +9,7 @@ export interface ScanOptions {
   onTimeout?: () => void;
   targetNamePrefix?: string;
   triggerSource?: 'mount' | 'button' | 'refresh' | 'radar' | 'resume' | 'bt_state' | string;
+  autoStopOnTarget?: boolean;
 }
 
 export type ScanListener = (isScanning: boolean) => void;
@@ -236,9 +237,10 @@ export class BleScanManager {
               lowerName.includes('washroom') ||
               lowerName.includes('safeguard');
 
-            // If WSG-01 target device is found, auto-stop immediately
-            if (isTarget) {
-              console.log(`[scan] target device found: "${nativeDev.name}", auto-stopping scan immediately`);
+            // Only auto-stop immediately if explicitly requested (e.g. background reconnect to a known single device)
+            // By default (discovery / pairing), discovery continues to find and list all nearby WSG-01 units
+            if (isTarget && options.autoStopOnTarget) {
+              console.log(`[scan] target device found: "${nativeDev.name}", auto-stopping scan`);
               await BleScanManager.stopScan('target device found');
             }
 

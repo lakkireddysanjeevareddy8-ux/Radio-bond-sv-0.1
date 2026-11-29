@@ -3,7 +3,7 @@ import {
   View,
   Text,
   StyleSheet,
-  Pressable,
+  TouchableOpacity,
   PanResponder,
   Platform,
   LayoutChangeEvent,
@@ -91,20 +91,22 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
   height = 360,
 }) => {
   const { width: windowWidth } = useWindowDimensions();
-  const isMobile = windowWidth < 680;
-  const isSmall = windowWidth < 380;
+  const [layoutWidth, setLayoutWidth] = useState(0);
+  const currentWidth = layoutWidth > 0 ? layoutWidth : windowWidth;
+  const isMobile = currentWidth < 680;
+  const isCompact = currentWidth < 480;
+  const isSmall = currentWidth < 380;
 
-  const [layoutWidth, setLayoutWidth] = useState(360);
   const [isFitScreen, setIsFitScreen] = useState(false);
   const [doorWarning, setDoorWarning] = useState<string | null>(null);
   const doorWarningTimerRef = useRef<any>(null);
 
   // Compute effective viewport height based on fit-to-screen mode and mobile screen width
   const effectiveHeight = isFitScreen
-    ? Math.min(650, Math.max(450, layoutWidth * 1.1))
+    ? Math.min(680, Math.max(480, currentWidth * 1.15))
     : isMobile
-    ? Math.min(340, Math.max(260, layoutWidth * 0.72))
-    : Math.max(380, height);
+    ? Math.max(340, Math.min(420, currentWidth * 0.92))
+    : Math.max(420, Math.min(520, currentWidth * 0.58));
 
   const [camera, setCamera] = useState<CameraOptions>({
     yawDeg: 42,
@@ -637,362 +639,449 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
         )}
       </View>
 
-      {/* 2. Controls Panel - Fully Responsive for Mobile & Desktop */}
+      {/* 2. Controls Panel - Fully Responsive for Mobile, Tablet & Desktop */}
       <View style={styles.controlsBelowCard}>
         {/* Row A: WSG-01 Wall Selector */}
-        <View style={[styles.quickWallBarBelow, isMobile && styles.quickWallBarBelowMobile]}>
-          <View style={styles.quickWallLabelBadge}>
-            <Move size={12} color="#38BDF8" />
-            <Text style={styles.quickWallLabelText}>WSG-01 Wall:</Text>
-            {isMobile && (
-              <Text style={styles.activeWallHighlight}>
-                {formatWallName(device.wall)} Wall
-              </Text>
-            )}
-          </View>
-          <View style={[styles.wallPillsContainer, isSmall && styles.wallPillsContainerSmall]}>
-            {[
-              { id: 'TOP' as DoorWall, label: 'Front' },
-              { id: 'BOTTOM' as DoorWall, label: 'Back' },
-              { id: 'RIGHT' as DoorWall, label: 'Right' },
-              { id: 'LEFT' as DoorWall, label: 'Left' },
-            ].map(({ id: w, label }) => {
-              const isActive = device.wall === w;
-              const isDoorWall = door.wall === w;
-              return (
-                <Pressable
-                  key={w}
-                  style={({ pressed }) => [
-                    styles.quickWallPill,
-                    isActive && styles.quickWallPillActive,
-                    pressed && styles.quickWallPillPressed,
-                  ]}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                  onPress={() => {
-                    setDoorWarning(null);
-                    const optimal = BathroomPlacementEngine.getBestPlacementForWall(
-                      dimensions,
-                      door,
-                      w
-                    );
-                    optimal.mountingHeight = device.mountingHeight;
-                    onDeviceChange?.(optimal);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Move WSG-01 to ${label} Wall`}
-                >
-                  <Text
+        {isMobile ? (
+          <View style={styles.quickWallSectionMobile}>
+            <View style={styles.quickWallHeaderMobile}>
+              <View style={styles.quickWallLabelBadge}>
+                <Move size={12} color="#38BDF8" />
+                <Text style={styles.quickWallLabelText}>WSG-01 Wall:</Text>
+              </View>
+              <View style={styles.activeWallPill}>
+                <View style={styles.activeWallDot} />
+                <Text style={styles.activeWallHighlight}>
+                  {formatWallName(device.wall)} Wall ({device.mountingHeight.toFixed(1)}m)
+                </Text>
+              </View>
+            </View>
+
+            <View style={[styles.wallButtonsGrid, isSmall ? styles.wallButtonsGrid2x2 : styles.wallButtonsGridRow]}>
+              {[
+                { id: 'TOP' as DoorWall, label: 'Front' },
+                { id: 'BOTTOM' as DoorWall, label: 'Back' },
+                { id: 'RIGHT' as DoorWall, label: 'Right' },
+                { id: 'LEFT' as DoorWall, label: 'Left' },
+              ].map(({ id: w, label }) => {
+                const isActive = device.wall === w;
+                const isDoorWall = door.wall === w;
+                return (
+                  <TouchableOpacity
+                    key={w}
                     style={[
-                      styles.quickWallPillText,
-                      isActive && styles.quickWallPillTextActive,
+                      styles.wallButton,
+                      isSmall ? styles.wallButtonHalf : styles.wallButtonQuarter,
+                      isActive && styles.wallButtonActive,
                     ]}
-                    numberOfLines={1}
+                    activeOpacity={0.7}
+                    pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                    onPress={() => {
+                      setDoorWarning(null);
+                      const optimal = BathroomPlacementEngine.getBestPlacementForWall(
+                        dimensions,
+                        door,
+                        w
+                      );
+                      optimal.mountingHeight = device.mountingHeight;
+                      onDeviceChange?.(optimal);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Move WSG-01 to ${label} Wall`}
                   >
-                    {label}{isDoorWall ? ' (Door)' : ''}
-                  </Text>
-                </Pressable>
-              );
-            })}
+                    <View style={styles.wallButtonContent}>
+                      <Text
+                        style={[
+                          styles.wallButtonText,
+                          isActive && styles.wallButtonTextActive,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {label}
+                      </Text>
+                      {isDoorWall && (
+                        <View style={[styles.doorTag, isActive && styles.doorTagActive]}>
+                          <Text style={[styles.doorTagText, isActive && styles.doorTagTextActive]}>
+                            Door
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </View>
-        </View>
+        ) : (
+          <View style={styles.desktopWallRow}>
+            <View style={styles.quickWallLabelBadge}>
+              <Move size={13} color="#38BDF8" />
+              <Text style={styles.quickWallLabelText}>WSG-01 Wall:</Text>
+            </View>
+            <View style={styles.desktopWallButtons}>
+              {[
+                { id: 'TOP' as DoorWall, label: 'Front' },
+                { id: 'BOTTOM' as DoorWall, label: 'Back' },
+                { id: 'RIGHT' as DoorWall, label: 'Right' },
+                { id: 'LEFT' as DoorWall, label: 'Left' },
+              ].map(({ id: w, label }) => {
+                const isActive = device.wall === w;
+                const isDoorWall = door.wall === w;
+                return (
+                  <TouchableOpacity
+                    key={w}
+                    style={[styles.wallButton, styles.desktopWallButton, isActive && styles.wallButtonActive]}
+                    activeOpacity={0.7}
+                    pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                    onPress={() => {
+                      setDoorWarning(null);
+                      const optimal = BathroomPlacementEngine.getBestPlacementForWall(
+                        dimensions,
+                        door,
+                        w
+                      );
+                      optimal.mountingHeight = device.mountingHeight;
+                      onDeviceChange?.(optimal);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Move WSG-01 to ${label} Wall`}
+                  >
+                    <View style={styles.wallButtonContent}>
+                      <Text
+                        style={[
+                          styles.wallButtonText,
+                          isActive && styles.wallButtonTextActive,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {label}
+                      </Text>
+                      {isDoorWall && (
+                        <View style={[styles.doorTag, isActive && styles.doorTagActive]}>
+                          <Text style={[styles.doorTagText, isActive && styles.doorTagTextActive]}>
+                            Door
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+        )}
 
         {/* Row B: 3D Toolbar & Camera Actions */}
         {isMobile ? (
           <View style={styles.mobileToolbarContainer}>
-            {/* Mobile Tier 1: View Mode Status & Framing Actions */}
-            <View style={styles.mobileToolbarRow}>
-              <View style={styles.modeBadgeBelow}>
-                <Compass size={13} color="#0284C7" />
-                <Text style={styles.modeBadgeText}>
-                  {camera.isTopDown ? 'Top-Down' : `3D ${Math.round(camera.yawDeg)}°`}
+            {/* Mobile Tier 1: View Mode Status & Framing */}
+            <View style={styles.mobileToolbarTier}>
+              <TouchableOpacity
+                style={[styles.viewModeButtonMobile, camera.isTopDown && styles.viewModeButtonActive]}
+                activeOpacity={0.7}
+                pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                onPress={handleToggleTopDown}
+                accessibilityRole="button"
+                accessibilityLabel="Toggle 3D Perspective or Top-Down View"
+              >
+                <Compass size={14} color={camera.isTopDown ? '#FFFFFF' : '#0284C7'} />
+                <Text style={[styles.viewModeButtonText, camera.isTopDown && styles.viewModeButtonTextActive]}>
+                  {camera.isTopDown ? 'Top-Down Plan' : `3D ${Math.round(camera.yawDeg)}°`}
                 </Text>
-              </View>
+              </TouchableOpacity>
 
-              <View style={styles.mobileBtnRow}>
+              <View style={styles.mobileTierActions}>
                 {/* Fit to Screen Toggle */}
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.toolBtn,
-                    isFitScreen && styles.toolBtnActive,
-                    pressed && styles.toolBtnPressed,
-                  ]}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                <TouchableOpacity
+                  style={[styles.toolButton, isFitScreen && styles.toolButtonActive]}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={handleToggleFitScreen}
                   accessibilityRole="button"
-                  accessibilityLabel="Fit Screen Toggle"
+                  accessibilityLabel="Toggle Canvas Fit Screen"
                 >
                   {isFitScreen ? (
                     <Minimize2 size={16} color="#FFFFFF" />
                   ) : (
-                    <Maximize2 size={16} color="#334155" />
+                    <Maximize2 size={16} color="#94A3B8" />
                   )}
-                </Pressable>
+                </TouchableOpacity>
 
-                {/* Top-Down Toggle */}
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.toolBtn,
-                    camera.isTopDown && styles.toolBtnActive,
-                    pressed && styles.toolBtnPressed,
-                  ]}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                {/* Eye: Toggle Top-Down View */}
+                <TouchableOpacity
+                  style={[styles.toolButton, camera.isTopDown && styles.toolButtonActive]}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={handleToggleTopDown}
                   accessibilityRole="button"
-                  accessibilityLabel="Toggle Top-Down or 3D View"
+                  accessibilityLabel="Toggle Top-Down View"
                 >
-                  <Eye size={16} color={camera.isTopDown ? '#FFFFFF' : '#334155'} />
-                </Pressable>
+                  <Eye size={16} color={camera.isTopDown ? '#FFFFFF' : '#94A3B8'} />
+                </TouchableOpacity>
 
                 {/* Reset Camera */}
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.toolBtn,
-                    pressed && styles.toolBtnPressed,
-                  ]}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                <TouchableOpacity
+                  style={styles.toolButton}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={handleResetCamera}
                   accessibilityRole="button"
                   accessibilityLabel="Reset 3D Camera"
                 >
-                  <RotateCcw size={16} color="#334155" />
-                </Pressable>
+                  <RotateCcw size={16} color="#94A3B8" />
+                </TouchableOpacity>
               </View>
             </View>
 
             {/* Mobile Tier 2: Feature Toggles & Zoom Controls */}
-            <View style={styles.mobileToolbarRow}>
-              <View style={styles.mobileBtnRow}>
-                {/* Radar Beam Toggle */}
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.toolBtn,
-                    radarVisible && styles.toolBtnRadarActive,
-                    pressed && styles.toolBtnPressed,
+            <View style={styles.mobileToolbarTier}>
+              <View style={styles.mobileFeatureGroup}>
+                {/* Radar Field of View Toggle */}
+                <TouchableOpacity
+                  style={[
+                    styles.toolButton,
+                    radarVisible && styles.toolButtonRadarActive,
                   ]}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={() => setRadarVisible((v) => !v)}
                   accessibilityRole="button"
-                  accessibilityLabel="Toggle Radar Field"
+                  accessibilityLabel="Toggle Radar Field of View"
                 >
-                  <Radio size={16} color={radarVisible ? '#FFFFFF' : '#334155'} />
-                </Pressable>
+                  <Radio size={16} color={radarVisible ? '#FFFFFF' : '#94A3B8'} />
+                </TouchableOpacity>
 
-                {/* Transparent Walls Toggle */}
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.toolBtn,
-                    transparentWalls && styles.toolBtnActive,
-                    pressed && styles.toolBtnPressed,
+                {/* Cutaway Transparent Walls Toggle */}
+                <TouchableOpacity
+                  style={[
+                    styles.toolButton,
+                    transparentWalls && styles.toolButtonActive,
                   ]}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={() => setTransparentWalls((v) => !v)}
                   accessibilityRole="button"
                   accessibilityLabel="Toggle Cutaway Walls"
                 >
-                  <Layers size={16} color={transparentWalls ? '#FFFFFF' : '#334155'} />
-                </Pressable>
+                  <Layers size={16} color={transparentWalls ? '#FFFFFF' : '#94A3B8'} />
+                </TouchableOpacity>
 
                 {/* Door Simulation Toggle */}
                 {onDoorToggle && (
-                  <Pressable
-                    style={({ pressed }) => [
-                      styles.toolBtn,
-                      door.isOpen && styles.toolBtnWarningActive,
-                      pressed && styles.toolBtnPressed,
+                  <TouchableOpacity
+                    style={[
+                      styles.toolButton,
+                      door.isOpen && styles.toolButtonDoorActive,
                     ]}
-                    hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                    activeOpacity={0.7}
+                    pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                     onPress={onDoorToggle}
                     accessibilityRole="button"
-                    accessibilityLabel="Toggle Door Open or Closed"
+                    accessibilityLabel="Open or Close Door Simulation"
                   >
                     {door.isOpen ? (
                       <DoorOpen size={16} color="#FFFFFF" />
                     ) : (
-                      <DoorClosed size={16} color="#334155" />
+                      <DoorClosed size={16} color="#94A3B8" />
                     )}
-                  </Pressable>
+                  </TouchableOpacity>
                 )}
               </View>
 
-              <View style={styles.mobileBtnRow}>
-                {/* Zoom In */}
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.toolBtn,
-                    pressed && styles.toolBtnPressed,
-                  ]}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              {/* Zoom Controls */}
+              <View style={styles.zoomButtonGroup}>
+                <TouchableOpacity
+                  style={styles.zoomButton}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={() => handleZoom(0.2)}
                   accessibilityRole="button"
                   accessibilityLabel="Zoom In"
                 >
-                  <ZoomIn size={16} color="#334155" />
-                </Pressable>
-
-                {/* Zoom Out */}
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.toolBtn,
-                    pressed && styles.toolBtnPressed,
-                  ]}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                  <ZoomIn size={15} color="#94A3B8" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.zoomButton}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={() => handleZoom(-0.2)}
                   accessibilityRole="button"
                   accessibilityLabel="Zoom Out"
                 >
-                  <ZoomOut size={16} color="#334155" />
-                </Pressable>
+                  <ZoomOut size={15} color="#94A3B8" />
+                </TouchableOpacity>
               </View>
             </View>
           </View>
         ) : (
-          <View style={styles.toolBarBelow}>
-            {/* Desktop Angle Indicator Badge */}
-            <View style={styles.modeBadgeBelow}>
-              <Compass size={13} color="#0284C7" />
-              <Text style={styles.modeBadgeText}>
+          <View style={styles.desktopToolbarRow}>
+            {/* Angle / View Mode Toggle Pill */}
+            <TouchableOpacity
+              style={[styles.viewModeButton, camera.isTopDown && styles.viewModeButtonActive]}
+              activeOpacity={0.7}
+              pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+              hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+              onPress={handleToggleTopDown}
+              accessibilityRole="button"
+              accessibilityLabel="Toggle 3D Perspective or Top-Down View"
+            >
+              <Compass size={14} color={camera.isTopDown ? '#FFFFFF' : '#0284C7'} />
+              <Text style={[styles.viewModeButtonText, camera.isTopDown && styles.viewModeButtonTextActive]}>
                 {camera.isTopDown ? 'Top-Down Plan' : `3D Angle ${Math.round(camera.yawDeg)}°`}
               </Text>
-            </View>
+            </TouchableOpacity>
 
             {/* Desktop Action Buttons Group */}
-            <View style={styles.actionButtonGroupBelow}>
+            <View style={styles.actionButtonsCluster}>
               {/* Fit to Screen Toggle */}
-              <Pressable
-                style={({ pressed }) => [
-                  styles.toolBtn,
-                  isFitScreen && styles.toolBtnActive,
-                  pressed && styles.toolBtnPressed,
+              <TouchableOpacity
+                style={[
+                  styles.toolButton,
+                  isFitScreen && styles.toolButtonActive,
                 ]}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                activeOpacity={0.7}
+                pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                 onPress={handleToggleFitScreen}
                 accessibilityRole="button"
-                accessibilityLabel="Fit Screen Toggle"
+                accessibilityLabel="Toggle Canvas Fit Screen"
               >
                 {isFitScreen ? (
-                  <Minimize2 size={15} color="#FFFFFF" />
+                  <Minimize2 size={16} color="#FFFFFF" />
                 ) : (
-                  <Maximize2 size={15} color="#334155" />
+                  <Maximize2 size={16} color="#94A3B8" />
                 )}
-              </Pressable>
+              </TouchableOpacity>
 
-              {/* Top-Down Toggle */}
-              <Pressable
-                style={({ pressed }) => [
-                  styles.toolBtn,
-                  camera.isTopDown && styles.toolBtnActive,
-                  pressed && styles.toolBtnPressed,
+              {/* Eye: Toggle Top-Down View */}
+              <TouchableOpacity
+                style={[
+                  styles.toolButton,
+                  camera.isTopDown && styles.toolButtonActive,
                 ]}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                activeOpacity={0.7}
+                pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                 onPress={handleToggleTopDown}
                 accessibilityRole="button"
-                accessibilityLabel="Toggle Top-Down or 3D View"
+                accessibilityLabel="Toggle Top-Down View"
               >
-                <Eye size={15} color={camera.isTopDown ? '#FFFFFF' : '#334155'} />
-              </Pressable>
+                <Eye size={16} color={camera.isTopDown ? '#FFFFFF' : '#94A3B8'} />
+              </TouchableOpacity>
 
               {/* Cutaway Transparent Walls Toggle */}
-              <Pressable
-                style={({ pressed }) => [
-                  styles.toolBtn,
-                  transparentWalls && styles.toolBtnActive,
-                  pressed && styles.toolBtnPressed,
+              <TouchableOpacity
+                style={[
+                  styles.toolButton,
+                  transparentWalls && styles.toolButtonActive,
                 ]}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                activeOpacity={0.7}
+                pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                 onPress={() => setTransparentWalls((v) => !v)}
                 accessibilityRole="button"
                 accessibilityLabel="Toggle Cutaway Walls"
               >
-                <Layers size={15} color={transparentWalls ? '#FFFFFF' : '#334155'} />
-              </Pressable>
+                <Layers size={16} color={transparentWalls ? '#FFFFFF' : '#94A3B8'} />
+              </TouchableOpacity>
 
-              {/* Radar Beam Toggle */}
-              <Pressable
-                style={({ pressed }) => [
-                  styles.toolBtn,
-                  radarVisible && styles.toolBtnRadarActive,
-                  pressed && styles.toolBtnPressed,
+              {/* Radar Field of View Toggle */}
+              <TouchableOpacity
+                style={[
+                  styles.toolButton,
+                  radarVisible && styles.toolButtonRadarActive,
                 ]}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                activeOpacity={0.7}
+                pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                 onPress={() => setRadarVisible((v) => !v)}
                 accessibilityRole="button"
                 accessibilityLabel="Toggle Radar Field of View"
               >
-                <Radio size={15} color={radarVisible ? '#FFFFFF' : '#334155'} />
-              </Pressable>
+                <Radio size={16} color={radarVisible ? '#FFFFFF' : '#94A3B8'} />
+              </TouchableOpacity>
 
-              {/* Door Open/Close Simulation Toggle */}
+              {/* Door Simulation Toggle */}
               {onDoorToggle && (
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.toolBtn,
-                    door.isOpen && styles.toolBtnWarningActive,
-                    pressed && styles.toolBtnPressed,
+                <TouchableOpacity
+                  style={[
+                    styles.toolButton,
+                    door.isOpen && styles.toolButtonDoorActive,
                   ]}
-                  hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                   onPress={onDoorToggle}
                   accessibilityRole="button"
                   accessibilityLabel="Open or Close Door Simulation"
                 >
                   {door.isOpen ? (
-                    <DoorOpen size={15} color="#FFFFFF" />
+                    <DoorOpen size={16} color="#FFFFFF" />
                   ) : (
-                    <DoorClosed size={15} color="#334155" />
+                    <DoorClosed size={16} color="#94A3B8" />
                   )}
-                </Pressable>
+                </TouchableOpacity>
               )}
 
-              {/* Reset Camera */}
-              <Pressable
-                style={({ pressed }) => [
-                  styles.toolBtn,
-                  pressed && styles.toolBtnPressed,
-                ]}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              {/* Reset Camera to Default Isometric View */}
+              <TouchableOpacity
+                style={styles.toolButton}
+                activeOpacity={0.7}
+                pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
                 onPress={handleResetCamera}
                 accessibilityRole="button"
                 accessibilityLabel="Reset 3D Camera"
               >
-                <RotateCcw size={15} color="#334155" />
-              </Pressable>
+                <RotateCcw size={16} color="#94A3B8" />
+              </TouchableOpacity>
 
-              {/* Zoom In */}
-              <Pressable
-                style={({ pressed }) => [
-                  styles.toolBtn,
-                  pressed && styles.toolBtnPressed,
-                ]}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                onPress={() => handleZoom(0.2)}
-                accessibilityRole="button"
-                accessibilityLabel="Zoom In"
-              >
-                <ZoomIn size={15} color="#334155" />
-              </Pressable>
-
-              {/* Zoom Out */}
-              <Pressable
-                style={({ pressed }) => [
-                  styles.toolBtn,
-                  pressed && styles.toolBtnPressed,
-                ]}
-                hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-                onPress={() => handleZoom(-0.2)}
-                accessibilityRole="button"
-                accessibilityLabel="Zoom Out"
-              >
-                <ZoomOut size={15} color="#334155" />
-              </Pressable>
+              {/* Zoom Controls */}
+              <View style={styles.zoomButtonGroup}>
+                <TouchableOpacity
+                  style={styles.zoomButton}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={() => handleZoom(0.2)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Zoom In"
+                >
+                  <ZoomIn size={15} color="#94A3B8" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.zoomButton}
+                  activeOpacity={0.7}
+                  pressRetentionOffset={{ top: 20, bottom: 20, left: 20, right: 20 }}
+                  hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  onPress={() => handleZoom(-0.2)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Zoom Out"
+                >
+                  <ZoomOut size={15} color="#94A3B8" />
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
         )}
 
         {/* Row C: Gesture Hint & Volumetric Radar Legend */}
-        <View style={styles.legendBarBelow}>
+        <View style={[styles.legendBarBelow, isMobile && styles.legendBarBelowMobile]}>
           <Text style={styles.gestureHintText}>
             {camera.isTopDown
-              ? 'Drag WSG-01 to move • Drag canvas to pan'
-              : 'Drag WSG-01 to move • Drag canvas to rotate 360°'}
+              ? 'Drag WSG-01 to reposition • Drag room to pan'
+              : 'Drag WSG-01 to reposition • Drag room to rotate 360°'}
           </Text>
 
           {radarVisible && (
@@ -1071,60 +1160,91 @@ const styles = StyleSheet.create({
   },
   // Controls card cleanly docked BELOW the 3D canvas
   controlsBelowCard: {
-    backgroundColor: '#1E293B',
+    backgroundColor: '#0F172A',
     borderTopWidth: 1,
     borderTopColor: '#334155',
     paddingHorizontal: 12,
-    paddingVertical: 10,
-    gap: 10,
+    paddingVertical: 12,
+    gap: 12,
+    zIndex: 20,
+    elevation: 3,
   },
-  quickWallBarBelow: {
+  // Desktop single-row wall layout
+  desktopWallRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 10,
+  },
+  desktopWallButtons: {
+    flex: 1,
+    flexDirection: 'row',
     gap: 8,
   },
-  quickWallBarBelowMobile: {
-    flexDirection: 'column',
-    alignItems: 'stretch',
-    gap: 6,
+  desktopWallButton: {
+    flex: 1,
+  },
+  // Mobile two-row wall layout
+  quickWallSectionMobile: {
+    gap: 8,
+  },
+  quickWallHeaderMobile: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   quickWallLabelBadge: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(2, 132, 199, 0.15)',
+    gap: 6,
+    backgroundColor: 'rgba(2, 132, 199, 0.12)',
     paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: 6,
     borderWidth: 1,
-    borderColor: 'rgba(2, 132, 199, 0.3)',
+    borderColor: 'rgba(2, 132, 199, 0.25)',
   },
   quickWallLabelText: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: '700',
     color: '#38BDF8',
+    letterSpacing: 0.2,
   },
-  activeWallHighlight: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#38BDF8',
-    marginLeft: 'auto',
-  },
-  wallPillsContainer: {
-    flex: 1,
+  activeWallPill: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 6,
   },
-  wallPillsContainerSmall: {
-    flexWrap: 'wrap',
+  activeWallDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#38BDF8',
   },
-  quickWallPill: {
-    flex: 1,
-    minHeight: 38,
-    paddingVertical: 8,
-    paddingHorizontal: 4,
-    borderRadius: 7,
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+  activeWallHighlight: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#94A3B8',
+  },
+  wallButtonsGrid: {
+    gap: 8,
+  },
+  wallButtonsGridRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  wallButtonsGrid2x2: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  wallButton: {
+    minHeight: 42,
+    paddingVertical: 9,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#334155',
     alignItems: 'center',
     justifyContent: 'center',
     ...shadows.sm,
@@ -1132,73 +1252,148 @@ const styles = StyleSheet.create({
       ? ({
           cursor: 'pointer',
           userSelect: 'none',
+          touchAction: 'manipulation',
         } as any)
       : null),
   },
-  quickWallPillActive: {
+  wallButtonQuarter: {
+    flex: 1,
+  },
+  wallButtonHalf: {
+    flexBasis: '48%',
+    flexGrow: 1,
+  },
+  wallButtonActive: {
     backgroundColor: '#0284C7',
-    borderWidth: 1.5,
     borderColor: '#38BDF8',
+    borderWidth: 1.5,
   },
-  quickWallPillPressed: {
-    opacity: 0.8,
-    transform: [{ scale: 0.97 }],
+  wallButtonContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
   },
-  quickWallPillText: {
-    fontSize: 11,
+  wallButtonText: {
+    fontSize: 12,
     fontWeight: '700',
-    color: '#1E293B',
+    color: '#E2E8F0',
   },
-  quickWallPillTextActive: {
+  wallButtonTextActive: {
+    color: '#FFFFFF',
+    fontWeight: '800',
+  },
+  doorTag: {
+    backgroundColor: 'rgba(245, 158, 11, 0.18)',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+  },
+  doorTagActive: {
+    backgroundColor: 'rgba(255, 255, 255, 0.25)',
+    borderColor: 'rgba(255, 255, 255, 0.45)',
+  },
+  doorTagText: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: '#F59E0B',
+  },
+  doorTagTextActive: {
     color: '#FFFFFF',
   },
-  // Mobile Multi-Tier Toolbar
+  // Desktop toolbar
+  desktopToolbarRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  // Mobile multi-tier toolbar
   mobileToolbarContainer: {
     gap: 8,
   },
-  mobileToolbarRow: {
+  mobileToolbarTier: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 6,
+    gap: 8,
   },
-  mobileBtnRow: {
+  viewModeButtonMobile: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#334155',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    minHeight: 38,
+    ...(Platform.OS === 'web'
+      ? ({
+          cursor: 'pointer',
+          userSelect: 'none',
+          touchAction: 'manipulation',
+        } as any)
+      : null),
+  },
+  mobileTierActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  // Desktop Toolbar
-  toolBarBelow: {
+  mobileFeatureGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: 6,
   },
-  modeBadgeBelow: {
+  viewModeButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 6,
-    ...shadows.sm,
+    gap: 6,
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#334155',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    minHeight: 38,
+    ...(Platform.OS === 'web'
+      ? ({
+          cursor: 'pointer',
+          userSelect: 'none',
+          touchAction: 'manipulation',
+        } as any)
+      : null),
   },
-  modeBadgeText: {
-    fontSize: 11,
+  viewModeButtonActive: {
+    backgroundColor: '#0284C7',
+    borderColor: '#38BDF8',
+  },
+  viewModeButtonText: {
+    fontSize: 11.5,
     fontWeight: '700',
-    color: '#0F172A',
+    color: '#F8FAFC',
   },
-  actionButtonGroupBelow: {
+  viewModeButtonTextActive: {
+    color: '#FFFFFF',
+  },
+  actionButtonsCluster: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    flexWrap: 'wrap',
   },
-  toolBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 7,
-    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+  toolButton: {
+    width: 38,
+    height: 38,
+    borderRadius: 8,
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#334155',
     alignItems: 'center',
     justifyContent: 'center',
     ...shadows.sm,
@@ -1206,21 +1401,42 @@ const styles = StyleSheet.create({
       ? ({
           cursor: 'pointer',
           userSelect: 'none',
+          touchAction: 'manipulation',
         } as any)
       : null),
   },
-  toolBtnPressed: {
-    opacity: 0.75,
-    transform: [{ scale: 0.95 }],
-  },
-  toolBtnActive: {
+  toolButtonActive: {
     backgroundColor: '#0284C7',
+    borderColor: '#38BDF8',
   },
-  toolBtnRadarActive: {
+  toolButtonRadarActive: {
     backgroundColor: '#10B981',
+    borderColor: '#34D399',
   },
-  toolBtnWarningActive: {
+  toolButtonDoorActive: {
     backgroundColor: '#EF4444',
+    borderColor: '#F87171',
+  },
+  zoomButtonGroup: {
+    flexDirection: 'row',
+    backgroundColor: '#1E293B',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#334155',
+    overflow: 'hidden',
+  },
+  zoomButton: {
+    width: 34,
+    height: 38,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...(Platform.OS === 'web'
+      ? ({
+          cursor: 'pointer',
+          userSelect: 'none',
+          touchAction: 'manipulation',
+        } as any)
+      : null),
   },
   legendBarBelow: {
     borderTopWidth: 1,
@@ -1230,6 +1446,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     flexWrap: 'wrap',
+    gap: 6,
+  },
+  legendBarBelowMobile: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
     gap: 6,
   },
   gestureHintText: {

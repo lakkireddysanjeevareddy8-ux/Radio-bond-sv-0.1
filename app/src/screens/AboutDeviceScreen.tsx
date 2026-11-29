@@ -9,6 +9,8 @@ import {
   ActivityIndicator,
   Alert,
   Platform,
+  Modal,
+  TextInput,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -25,12 +27,16 @@ import {
   RefreshCw,
   Send,
   Sparkles,
+  Settings2,
+  Lock,
+  X,
 } from 'lucide-react-native';
 import { colors, typography, spacing, borderRadius, TOUCH_TARGET } from '../utils/theme';
 import { useConnectionStore } from '../store/useConnectionStore';
 import { useAppStore } from '../store/useAppStore';
 import { ConnectionManager } from '../services/ConnectionManager';
 import { BluetoothService } from '../services/bluetoothService';
+import { DeviceProvisioningService } from '../services/deviceProvisioningService';
 import { strings } from '../constants/strings';
 
 export const AboutDeviceScreen: React.FC = () => {
@@ -45,6 +51,44 @@ export const AboutDeviceScreen: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [pinging, setPinging] = useState(false);
   const [pingResult, setPingResult] = useState<string | null>(null);
+
+  // Wi-Fi Reconfiguration State
+  const [showWifiModal, setShowWifiModal] = useState(false);
+  const [newSsid, setNewSsid] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [isProvisioningWifi, setIsProvisioningWifi] = useState(false);
+
+  const handleReconfigureWifi = async () => {
+    if (!newSsid.trim()) {
+      Alert.alert('Required', 'Please enter your Wi-Fi network name (SSID).');
+      return;
+    }
+    const session = ConnectionManager.getActiveSession();
+    if (!session) {
+      Alert.alert(
+        'Bluetooth Required',
+        'Please ensure you are near the WSG-01 unit and connected via Bluetooth to update Wi-Fi credentials.'
+      );
+      return;
+    }
+    setIsProvisioningWifi(true);
+    try {
+      await DeviceProvisioningService.provisionEsp32(session, {
+        ssid: newSsid.trim(),
+        password: newPassword,
+        customDeviceName: device?.name || 'WSG-01 Guardian',
+        room: 'Primary Washroom',
+      });
+      setShowWifiModal(false);
+      setNewPassword('');
+      Alert.alert('Wi-Fi Updated', `WSG-01 successfully connected to "${newSsid.trim()}".`);
+      onRefresh();
+    } catch (err: any) {
+      Alert.alert('Wi-Fi Reconfiguration Failed', err?.message || 'Could not update Wi-Fi credentials.');
+    } finally {
+      setIsProvisioningWifi(false);
+    }
+  };
 
   const device = connectedDevice;
   const isConnected = connectionStatus === 'connected' || connectionManagerState === 'CONNECTED';
@@ -213,6 +257,23 @@ export const AboutDeviceScreen: React.FC = () => {
             </Text>
           </View>
         </View>
+
+        <TouchableOpacity
+          style={[styles.specRow, { backgroundColor: colors.primarySoft, borderRadius: borderRadius.sm, paddingHorizontal: spacing.sm, marginVertical: spacing.xs }]}
+          onPress={() => {
+            setNewSsid(device?.ssid || '');
+            setShowWifiModal(true);
+          }}
+          accessible={true}
+          accessibilityRole="button"
+          accessibilityLabel="Change Wi-Fi network credentials"
+        >
+          <View style={styles.specIconWrap}>
+            <Settings2 size={18} color={colors.primary} />
+          </View>
+          <Text style={[styles.specLabel, { color: colors.primaryDark, fontWeight: '700' }]}>Change Wi-Fi network</Text>
+          <Text style={[styles.specValue, { color: colors.primary, fontWeight: '700' }]}>Update $\rightarrow$</Text>
+        </TouchableOpacity>
       </View>
 
       {/* Hardware & Firmware Specifications */}
@@ -282,6 +343,77 @@ export const AboutDeviceScreen: React.FC = () => {
 
       {/* Pull to refresh hint */}
       <Text style={styles.pullHintText}>{strings.dashboard.pullToRefreshHint}</Text>
+
+      {/* Wi-Fi Reconfiguration Modal */}
+      <Modal
+        visible={showWifiModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!isProvisioningWifi) setShowWifiModal(false);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Wifi size={24} color={colors.primary} />
+              <View style={{ flex: 1, marginLeft: spacing.sm }}>
+                <Text style={styles.modalTitle}>Reconfigure Wi-Fi</Text>
+                <Text style={styles.modalSubtitle}>Change device network without reflashing</Text>
+              </View>
+            </View>
+
+            <View style={styles.modalInputGroup}>
+              <Text style={styles.modalInputLabel}>Wi-Fi Network Name (SSID)</Text>
+              <TextInput
+                style={styles.modalTextInput}
+                placeholder="e.g. Home_WiFi_2.4G"
+                placeholderTextColor={colors.textMuted}
+                value={newSsid}
+                onChangeText={setNewSsid}
+                autoCapitalize="none"
+                editable={!isProvisioningWifi}
+              />
+            </View>
+
+            <View style={styles.modalInputGroup}>
+              <Text style={styles.modalInputLabel}>Wi-Fi Password</Text>
+              <TextInput
+                style={styles.modalTextInput}
+                placeholder="Leave blank for open networks"
+                placeholderTextColor={colors.textMuted}
+                value={newPassword}
+                onChangeText={setNewPassword}
+                secureTextEntry
+                autoCapitalize="none"
+                editable={!isProvisioningWifi}
+              />
+            </View>
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={[styles.modalActionBtn, styles.modalCancelBtn]}
+                onPress={() => setShowWifiModal(false)}
+                disabled={isProvisioningWifi}
+              >
+                <Text style={styles.modalCancelBtnText}>Cancel</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.modalActionBtn, styles.modalSubmitBtn, isProvisioningWifi && { opacity: 0.7 }]}
+                onPress={handleReconfigureWifi}
+                disabled={isProvisioningWifi}
+              >
+                {isProvisioningWifi ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.modalSubmitBtnText}>Update Wi-Fi</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScrollView>
   );
 };
@@ -453,6 +585,89 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     textAlign: 'center',
     marginTop: spacing.sm,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: spacing.lg,
+  },
+  modalCard: {
+    width: '100%',
+    backgroundColor: colors.surface,
+    borderRadius: borderRadius.lg,
+    padding: spacing.lg,
+    elevation: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: spacing.md,
+  },
+  modalTitle: {
+    ...typography.h3,
+    fontSize: 18,
+    color: colors.textPrimary,
+  },
+  modalSubtitle: {
+    ...typography.caption,
+    fontSize: 12,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  modalInputGroup: {
+    marginBottom: spacing.md,
+  },
+  modalInputLabel: {
+    ...typography.caption,
+    fontWeight: '600',
+    color: colors.textPrimary,
+    marginBottom: spacing.xs,
+  },
+  modalTextInput: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: borderRadius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    fontSize: 15,
+    color: colors.textPrimary,
+    backgroundColor: colors.surfaceAlt,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+  },
+  modalActionBtn: {
+    paddingVertical: 10,
+    paddingHorizontal: spacing.md,
+    borderRadius: borderRadius.md,
+    minWidth: 90,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalCancelBtn: {
+    backgroundColor: colors.surfaceAlt,
+  },
+  modalCancelBtnText: {
+    color: colors.textSecondary,
+    fontWeight: '600',
+    fontSize: 14,
+  },
+  modalSubmitBtn: {
+    backgroundColor: colors.primary,
+  },
+  modalSubmitBtnText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 14,
   },
 });
 

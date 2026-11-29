@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { Telemetry, UserDeviceRole } from '../types';
 import { storage } from '../utils/storage';
 import { supabase } from '../services/supabaseClient';
+import { SecureTokenStorage } from '../utils/secureTokenStorage';
 
 export interface SavedDevice {
   deviceId: string;
@@ -26,7 +27,9 @@ interface DeviceStoreState {
 
   // Actions
   initDeviceStore: () => Promise<void>;
+  loadOwnedDevices: () => Promise<void>;
   loadSharedDevices: () => Promise<void>;
+  transferOwnership: (deviceId: string, targetEmail: string) => Promise<{ success: boolean; error?: string }>;
   addOrUpdateDevice: (device: SavedDevice) => void;
   removeDevice: (deviceId: string) => void;
   setActiveDeviceId: (deviceId: string) => void;
@@ -67,10 +70,63 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
           activeDeviceId: get().activeDeviceId || loaded[0]?.deviceId || null,
         });
       }
-      // Query shared devices for authenticated caregiver
+      // 1. Sync owned devices from cloud account (enables phone replacement / app reinstallation)
+      await get().loadOwnedDevices();
+      // 2. Query shared devices for authenticated caregiver
       await get().loadSharedDevices();
+      // 3. Restore hardware pairing tokens for owned devices into SecureStore
+      await SecureTokenStorage.syncOwnerDeviceTokens();
     } catch (e) {
       console.warn('[useDeviceStore] init error:', e);
+    }
+  },
+
+  loadOwnedDevices: async () => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+
+      const { data: ownedRows, error: ownedErr } = await supabase
+        .from('devices')
+        .select('*')
+        .eq('owner_user_id', user.id);
+
+      if (ownedErr || !ownedRows || ownedRows.length === 0) return;
+
+      const cloudOwned: SavedDevice[] = ownedRows.map((d: any) => ({
+        deviceId: d.id,
+        name: d.name || d.device_name || `WSG-${d.id.slice(0, 6)}`,
+        model: 'WSG-01 Guardian',
+        room: d.room || 'Primary Washroom',
+        isOnline: true,
+        lastSeen: d.last_seen ? new Date(d.last_seen).toLocaleTimeString() : new Date().toLocaleTimeString(),
+        firmwareVersion: d.firmware_version || 'v1.0.0-esp32',
+        sensor: 'LD2410C',
+        connectionType: 'WIFI',
+        userRole: 'OWNER',
+        isShared: false,
+      }));
+
+      set((state) => {
+        const deviceMap = new Map(state.devices.map((dev) => [dev.deviceId, dev]));
+        cloudOwned.forEach((owned) => {
+          const existing = deviceMap.get(owned.deviceId);
+          if (existing) {
+            deviceMap.set(owned.deviceId, { ...existing, ...owned, userRole: 'OWNER' });
+          } else {
+            deviceMap.set(owned.deviceId, owned);
+          }
+        });
+
+        const merged = Array.from(deviceMap.values());
+        persistDevices(merged);
+        return {
+          devices: merged,
+          activeDeviceId: state.activeDeviceId || merged[0]?.deviceId || null,
+        };
+      });
+    } catch (e) {
+      console.warn('[useDeviceStore] loadOwnedDevices error:', e);
     }
   },
 
@@ -139,6 +195,63 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
       });
     } catch (e) {
       console.warn('[useDeviceStore] loadSharedDevices error:', e);
+    }
+  },
+
+  transferOwnership: async (deviceId: string, targetEmail: string) => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return { success: false, error: 'User is not authenticated.' };
+
+      const cleanEmail = targetEmail.trim().toLowerCase();
+      if (!cleanEmail.includes('@')) {
+        return { success: false, error: 'Please enter a valid recipient email address.' };
+      }
+
+      // Check device ownership
+      const { data: dev, error: fetchErr } = await supabase
+        .from('devices')
+        .select('id, owner_user_id')
+        .eq('id', deviceId)
+        .maybeSingle();
+
+      if (fetchErr || !dev) {
+        return { success: false, error: 'Device not found in registry.' };
+      }
+
+      if (dev.owner_user_id !== user.id) {
+        return { success: false, error: 'Only the authorized primary owner can transfer device ownership.' };
+      }
+
+      // Record ownership transfer request / invitation in contact_invitations
+      const transferToken = `wsg_xfer_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
+      const { error: invErr } = await supabase
+        .from('contact_invitations')
+        .insert({
+          owner_user_id: user.id,
+          invite_token: transferToken,
+          status: 'pending',
+          expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+        });
+
+      if (invErr) {
+        console.warn('[useDeviceStore] Transfer invitation note:', invErr.message);
+      }
+
+      // Demote current user's local role to caregiver viewer after transfer initiation
+      set((state) => {
+        const updated = state.devices.map((d) =>
+          d.deviceId === deviceId
+            ? { ...d, userRole: 'SHARED_VIEWER' as UserDeviceRole, isShared: true }
+            : d
+        );
+        persistDevices(updated);
+        return { devices: updated };
+      });
+
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Failed to transfer ownership.' };
     }
   },
 

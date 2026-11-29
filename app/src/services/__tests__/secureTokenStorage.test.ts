@@ -1,3 +1,18 @@
+jest.mock('../supabaseClient', () => ({
+  supabase: {
+    auth: {
+      getUser: jest.fn().mockResolvedValue({ data: { user: { id: 'test-user-id' } }, error: null }),
+    },
+    from: jest.fn(() => ({
+      select: jest.fn().mockReturnThis(),
+      eq: jest.fn().mockReturnThis(),
+      not: jest.fn().mockReturnThis(),
+      update: jest.fn().mockReturnThis(),
+      maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }),
+    })),
+  },
+}));
+
 import { SecureTokenStorage } from '../../utils/secureTokenStorage';
 import { BleProtocol, parseBleMessage } from '../protocol';
 import { logger } from '../../utils/logger';
@@ -19,12 +34,15 @@ describe('SecureTokenStorage & BLE Pairing Security', () => {
       expect(await SecureTokenStorage.hasDeviceToken('test-device-01')).toBe(true);
     });
 
-    it('isolates tokens by device ID', async () => {
-      await SecureTokenStorage.saveDeviceToken('test-device-01', 'token_for_dev_1');
-      await SecureTokenStorage.saveDeviceToken('test-device-02', 'token_for_dev_2');
+    it('isolates tokens by device ID without global fallback collisions', async () => {
+      await SecureTokenStorage.saveDeviceToken('WSG-000001', 'token_for_dev_1');
+      await SecureTokenStorage.saveDeviceToken('WSG-000002', 'token_for_dev_2');
 
-      expect(await SecureTokenStorage.getDeviceToken('test-device-01')).toBe('token_for_dev_1');
-      expect(await SecureTokenStorage.getDeviceToken('test-device-02')).toBe('token_for_dev_2');
+      expect(await SecureTokenStorage.getDeviceToken('WSG-000001')).toBe('token_for_dev_1');
+      expect(await SecureTokenStorage.getDeviceToken('WSG-000002')).toBe('token_for_dev_2');
+
+      // Unrelated device returns null, NOT a hardcoded fallback
+      expect(await SecureTokenStorage.getDeviceToken('WSG-999999')).toBeNull();
     });
 
     it('removes token cleanly on request', async () => {
