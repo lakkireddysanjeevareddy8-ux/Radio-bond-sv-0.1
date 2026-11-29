@@ -104,6 +104,7 @@ export class BluetoothService {
   private static lastHandledEmergencyMarker: number = 0;
   private static isInitialBufferBaseline: boolean = true;
   private static incomingBufferByChar: Map<string, string> = new Map();
+  private static incomingBufferTimestamps: Map<string, number> = new Map();
   private static markerInitialized: boolean = false;
   private static otaHandler: BleOtaHandler | null = null;
   private static hardwareIdListeners: Set<(id: string) => void> = new Set();
@@ -1361,18 +1362,27 @@ export class BluetoothService {
 
     const charKey = `${session.device.id}_${source}`;
     let candidate = rawStr;
+    const now = Date.now();
+    const lastChunkTime = this.incomingBufferTimestamps.get(charKey) || 0;
     const existingChunk = this.incomingBufferByChar.get(charKey);
-    if (existingChunk) {
+
+    // Fragment framing: Expire stale buffers after 3000ms
+    if (existingChunk && now - lastChunkTime < 3000) {
       candidate = existingChunk + rawStr;
+    } else if (existingChunk) {
+      this.incomingBufferByChar.delete(charKey);
+      this.incomingBufferTimestamps.delete(charKey);
     }
 
     const msg = parseBleMessage(candidate);
     if (msg.kind === 'malformed') {
       // If it looks like a partial fragment of a JSON object/array, buffer it for next chunk
-      if ((candidate.startsWith('{') || candidate.startsWith('[')) && candidate.length < 4096) {
+      if ((candidate.startsWith('{') || candidate.startsWith('[')) && candidate.length < 8192) {
         this.incomingBufferByChar.set(charKey, candidate);
+        this.incomingBufferTimestamps.set(charKey, now);
       } else {
         this.incomingBufferByChar.delete(charKey);
+        this.incomingBufferTimestamps.delete(charKey);
       }
       logger.warn('BLE_NOTIF', `Malformed BLE payload on ${source}: ${msg.error}`, { candidate });
       console.log(`[event] parse error ${msg.error} | raw: ${candidate}`);
@@ -1381,10 +1391,77 @@ export class BluetoothService {
 
     // Valid JSON received, clear the chunk buffer
     this.incomingBufferByChar.delete(charKey);
+    this.incomingBufferTimestamps.delete(charKey);
 
     const parsed = msg.raw;
     logger.info('BLE_NOTIF', `Parsed notification from ${source}`, parsed);
     console.log(`[event] parsed ${JSON.stringify(parsed)}`);
+
+    // Ingest genuine real-time Heartbeat & Sensor Telemetry into App Store
+    if (msg.kind === 'heartbeat' || String(parsed?.status || '').toUpperCase() === 'HEARTBEAT') {
+      const hb = (msg.kind === 'heartbeat' ? msg.data : parsed) as any;
+      const hbDevId = hb.device_id || parsed.device_id || session.device.id || 'WSG-000001';
+      const isPresence = hb.device_state === 'PRESENT' || hb.device_state === 'PERSON_PRESENT' || Boolean(parsed.presenceDetected);
+
+      useAppStore.getState().setDeviceHealth({
+        deviceId: hbDevId,
+        batteryPct: typeof parsed.battery === 'number' ? parsed.battery : null,
+        rssi: typeof hb.rssi === 'number' ? hb.rssi : (typeof parsed.rssi === 'number' ? parsed.rssi : session.device.rssi),
+        lastSeenAt: new Date().toISOString(),
+        radarStatus: (hb.radar_status === 'FAULT' || parsed.radar_status === 'FAULT') ? 'FAULT' : 'OK',
+        micStatus: (hb.mic_status === 'OK' || parsed.mic_status === 'OK') ? 'OK' : 'FAULT',
+        speakerStatus: 'OK',
+        buzzerStatus: 'OK',
+        sensorsOk: hb.sensors_ok !== undefined ? Boolean(hb.sensors_ok) : (hb.radar_status === 'OK'),
+        wifiStatus: (hb.wifi_state === 'CONNECTED' || parsed.wifi_state === 'CONNECTED') ? 'CONNECTED' : 'OFFLINE',
+        bleStatus: 'CONNECTED',
+        uptime: typeof hb.uptime === 'number' ? hb.uptime : Number(parsed.uptime || 0),
+        freeHeap: typeof hb.free_heap === 'number' ? hb.free_heap : Number(parsed.free_heap || 0),
+        fw: hb.fw || parsed.fw,
+        rawPayload: parsed,
+      });
+
+      useAppStore.getState().setTelemetry({
+        deviceId: hbDevId,
+        timestamp: new Date().toISOString(),
+        presence: isPresence,
+        movement: Boolean(parsed.radarMoving || parsed.moving),
+        stillnessSeconds: Number(parsed.stillness_seconds || 0),
+        state: (hb.device_state === 'EMERGENCY' ? 'EMERGENCY' : isPresence ? 'PERSON_PRESENT' : 'IDLE') as any,
+        voiceDetected: false,
+        wifiRSSI: typeof hb.rssi === 'number' ? hb.rssi : -65,
+        uptime: typeof hb.uptime === 'number' ? hb.uptime : Number(parsed.uptime || 0),
+        firmwareVersion: hb.fw || parsed.fw || 'WSG-01-1.0.1',
+      });
+
+      if (hb.wifi_state) {
+        useAppStore.getState().setWifiStatus(hb.wifi_state === 'CONNECTED' ? 'CONNECTED' : 'DISCONNECTED');
+      }
+      useAppStore.getState().setDeviceNotResponding(false);
+    }
+
+    // Ingest genuine Wi-Fi status messages
+    if (msg.kind === 'wifi_status' || parsed?.type === 'status') {
+      const st = (msg.kind === 'wifi_status' ? msg.data : parsed) as any;
+      if (st.status === 'CONNECTED' || st.state === 'WIFI_CONNECTED') {
+        useAppStore.getState().setWifiStatus('CONNECTED');
+      } else if (st.status === 'DISCONNECTED' || st.status === 'NO_SSID' || st.status === 'WIFI_TIMEOUT') {
+        useAppStore.getState().setWifiStatus('DISCONNECTED');
+      }
+      const rStatus = st?.radar_status || parsed?.radar_status;
+      const mStatus = st?.mic_status || parsed?.mic_status;
+      if (rStatus || mStatus) {
+        const curHealth = useAppStore.getState().deviceHealth;
+        useAppStore.getState().setDeviceHealth({
+          deviceId: parsed.device_id || session.device.id || 'WSG-000001',
+          ...curHealth,
+          lastSeenAt: new Date().toISOString(),
+          radarStatus: rStatus || curHealth?.radarStatus || 'OK',
+          micStatus: mStatus || curHealth?.micStatus || 'FAULT',
+          bleStatus: 'CONNECTED',
+        });
+      }
+    }
 
     // If device revealed pairing token during first-pairing window, save securely in SecureStore
     if (parsed?.token && typeof parsed.token === 'string' && session?.device?.id) {

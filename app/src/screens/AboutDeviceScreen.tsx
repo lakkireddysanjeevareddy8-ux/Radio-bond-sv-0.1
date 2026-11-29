@@ -47,6 +47,7 @@ export const AboutDeviceScreen: React.FC = () => {
   const connectedDevice = useConnectionStore((s) => s.connectedDevice);
   const deviceConfig = useAppStore((s) => s.deviceConfig);
   const telemetry = useAppStore((s) => s.telemetry);
+  const deviceHealth = useAppStore((s) => s.deviceHealth);
 
   const [refreshing, setRefreshing] = useState(false);
   const [pinging, setPinging] = useState(false);
@@ -323,22 +324,49 @@ export const AboutDeviceScreen: React.FC = () => {
             <Activity size={18} color={colors.textSecondary} />
           </View>
           <Text style={styles.specLabel}>{strings.aboutDevice.radarSensor}</Text>
-          <View style={styles.healthChip}>
-            <CheckCircle2 size={14} color={colors.safe} />
-            <Text style={styles.healthChipText}>{strings.aboutDevice.statusOk}</Text>
+          <View style={[styles.healthChip, (!isConnected || deviceHealth?.radarStatus === 'FAULT') && { backgroundColor: colors.emergencySoft }]}>
+            {isConnected && deviceHealth?.radarStatus !== 'FAULT' ? (
+              <CheckCircle2 size={14} color={colors.safe} />
+            ) : (
+              <AlertTriangle size={14} color={colors.emergency} />
+            )}
+            <Text style={[styles.healthChipText, (!isConnected || deviceHealth?.radarStatus === 'FAULT') && { color: colors.emergencyText }]}>
+              {!isConnected ? 'Offline' : deviceHealth?.radarStatus === 'FAULT' ? 'FAULT' : strings.aboutDevice.statusOk}
+            </Text>
           </View>
         </View>
 
-        <View style={[styles.specRow, { borderBottomWidth: 0 }]}>
+        <View style={styles.specRow}>
           <View style={styles.specIconWrap}>
             <Activity size={18} color={colors.textSecondary} />
           </View>
           <Text style={styles.specLabel}>{strings.aboutDevice.micSensor}</Text>
-          <View style={styles.healthChip}>
-            <CheckCircle2 size={14} color={colors.safe} />
-            <Text style={styles.healthChipText}>{strings.aboutDevice.statusOk}</Text>
+          <View style={[styles.healthChip, (!isConnected || deviceHealth?.micStatus !== 'OK') && { backgroundColor: colors.warningSoft }]}>
+            {isConnected && deviceHealth?.micStatus === 'OK' ? (
+              <CheckCircle2 size={14} color={colors.safe} />
+            ) : (
+              <AlertTriangle size={14} color={colors.warningText} />
+            )}
+            <Text style={[styles.healthChipText, (!isConnected || deviceHealth?.micStatus !== 'OK') && { color: colors.warningText }]}>
+              {!isConnected ? 'Offline' : deviceHealth?.micStatus === 'OK' ? strings.aboutDevice.statusOk : 'FAULT / Inactive'}
+            </Text>
           </View>
         </View>
+
+        {/* Full Hardware Diagnostics & Self-Test Button */}
+        <TouchableOpacity
+          style={[styles.specRow, { backgroundColor: colors.primarySoft, borderRadius: borderRadius.sm, paddingHorizontal: spacing.sm, marginVertical: spacing.xs, borderBottomWidth: 0 }]}
+          onPress={() => navigation.navigate('HardwareDiagnostics')}
+          accessible={true}
+          accessibilityRole="button"
+          accessibilityLabel="Open Full Hardware Diagnostics & Self-Test"
+        >
+          <View style={styles.specIconWrap}>
+            <Cpu size={18} color={colors.primary} />
+          </View>
+          <Text style={[styles.specLabel, { color: colors.primaryDark, fontWeight: '700' }]}>Hardware diagnostics & self-test</Text>
+          <Text style={[styles.specValue, { color: colors.primary, fontWeight: '700' }]}>Run $\rightarrow$</Text>
+        </TouchableOpacity>
       </View>
 
       {/* Pull to refresh hint */}

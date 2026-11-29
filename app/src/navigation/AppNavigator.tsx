@@ -20,6 +20,7 @@ import { AboutDeviceScreen } from '../screens/AboutDeviceScreen';
 import { FirmwareUpdateScreen } from '../screens/FirmwareUpdateScreen';
 import { SafetySetupScreen } from '../screens/SafetySetupScreen';
 import { BathroomDesignerScreen } from '../screens/BathroomDesignerScreen';
+import { HardwareDiagnosticsScreen } from '../screens/HardwareDiagnosticsScreen';
 import { colors } from '../utils/theme';
 
 const Tab = createBottomTabNavigator();
@@ -213,6 +214,15 @@ export const AppNavigator = () => {
                 headerShown: false,
                 title: '3D Bathroom Designer',
                 headerTitle: '3D Bathroom Designer',
+              }}
+            />
+            <Stack.Screen
+              name="HardwareDiagnostics"
+              component={HardwareDiagnosticsScreen}
+              options={{
+                headerShown: true,
+                title: 'Hardware Diagnostics',
+                headerTitle: 'Hardware Diagnostics',
               }}
             />
           </>

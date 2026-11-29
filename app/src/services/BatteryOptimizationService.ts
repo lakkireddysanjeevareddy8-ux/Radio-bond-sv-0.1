@@ -44,14 +44,40 @@ class BatteryOptimizationServiceClass {
     if (Platform.OS !== 'android') return;
     logger.info('BATTERY_OPT', 'Opening Android battery optimization settings');
     try {
-      await Linking.sendIntent('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS');
-    } catch (e) {
+      // 1. Direct package exemption prompt (Android 6+)
+      await Linking.sendIntent('android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', [
+        { key: 'package', value: 'package:com.sanjuamazing.app' },
+      ]);
+    } catch {
       try {
-        await Linking.openSettings();
-      } catch (err) {
-        logger.error('BATTERY_OPT', 'Could not open settings', err);
+        // 2. Fallback to system battery optimization list
+        await Linking.sendIntent('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS');
+      } catch (e) {
+        try {
+          // 3. Fallback to application details settings
+          await Linking.openSettings();
+        } catch (err) {
+          logger.error('BATTERY_OPT', 'Could not open settings', err);
+        }
       }
     }
+  }
+
+  /**
+   * Returns manufacturer-specific background guidance text.
+   */
+  public getManufacturerGuidance(): { title: string; advice: string; forceStopWarning: string } {
+    return {
+      title: 'Background Safety Monitoring Guidelines',
+      advice:
+        'To ensure WSG-01 emergency alerts wake your phone when locked or sleeping:\n' +
+        '• Set Battery usage to "Unrestricted" in App Info.\n' +
+        '• Samsung: Turn off "Put unused apps to sleep" for Washroom Safety Guardian.\n' +
+        '• Xiaomi / MIUI: Enable "Autostart" and set Battery Saver to "No restrictions".\n' +
+        '• OnePlus / Oppo: Enable "Allow background activity".',
+      forceStopWarning:
+        'Android Policy Note: Manually force-stopping the application from Android Settings terminates all background services and BLE monitoring until the app is reopened.',
+    };
   }
 }
 

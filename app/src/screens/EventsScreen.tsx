@@ -7,6 +7,7 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   RefreshControl,
+  Platform,
 } from 'react-native';
 import {
   colors,
@@ -223,8 +224,7 @@ export const EventsScreen: React.FC = () => {
     await fetchLiveHistory();
   };
 
-  const isUsingMock = liveEvents.length === 0;
-  const currentEvents = isUsingMock ? MOCK_EVENTS : liveEvents;
+  const currentEvents = liveEvents;
 
   const categoryFiltered =
     activeFilter === 'ALL'
@@ -264,22 +264,6 @@ export const EventsScreen: React.FC = () => {
 
   return (
     <View style={styles.container}>
-      {/* Sample Data Banner when using mock events */}
-      {isUsingMock && (
-        <View style={styles.sampleBanner}>
-          <View style={styles.sampleBannerIconWrap}>
-            <Info size={18} color={colors.infoText} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.sampleBannerTitle}>Sample Activity History</Text>
-            <Text style={styles.sampleBannerText}>
-              Sample data shown until live device events are recorded. Real incidents will
-              automatically appear here.
-            </Text>
-          </View>
-        </View>
-      )}
-
       {/* Filter Chips Bar */}
       <View style={styles.filterBarWrapper}>
         <ScrollView
@@ -350,8 +334,8 @@ export const EventsScreen: React.FC = () => {
         ) : filtered.length === 0 ? (
           <View style={styles.emptyContainer}>
             <Clock size={36} color={colors.textMuted} />
-            <Text style={styles.emptyTitle}>No events in this category</Text>
-            <Text style={styles.emptySubtitle}>Events matching this filter will appear here.</Text>
+            <Text style={styles.emptyTitle}>No emergency events recorded</Text>
+            <Text style={styles.emptySubtitle}>All safety, radar stillness and hardware checks report normal monitoring.</Text>
           </View>
         ) : (
           filtered.map((event) => {
@@ -408,9 +392,15 @@ export const EventsScreen: React.FC = () => {
                   </View>
                 </View>
 
-                {/* Emergency Audit Details: Time, Device, Trigger, Acknowledgment, Resolution */}
-                {event.category === 'EMERGENCY' && (event.deviceId || event.trigger) && (
+                {/* Emergency Audit Details: Event ID, Time, Device, Trigger, Acknowledgment, Resolution */}
+                {event.category === 'EMERGENCY' && (
                   <View style={styles.emergencyAuditBox}>
+                    <View style={styles.auditRow}>
+                      <Text style={styles.auditLabel}>Event ID:</Text>
+                      <Text style={[styles.auditValue, { fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace', fontSize: 11 }]}>
+                        {event.id}
+                      </Text>
+                    </View>
                     <View style={styles.auditRow}>
                       <Text style={styles.auditLabel}>Device:</Text>
                       <Text style={styles.auditValue}>{event.deviceId || 'WSG-000001'}</Text>

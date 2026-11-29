@@ -284,18 +284,26 @@ export type PowerSourceType = 'BATTERY' | 'MAINS';
 
 export interface DeviceHealth {
   deviceId: string;
-  batteryPct: number;
-  rssi: number;
-  powerSource: PowerSourceType;
-  isCharging: boolean;
+  batteryPct?: number | null;
+  rssi?: number;
+  powerSource?: PowerSourceType;
+  isCharging?: boolean;
   radarStatus?: 'OK' | 'DEGRADED' | 'FAULT';
   micLevel?: number;
+  micStatus?: 'OK' | 'FAULT';
   speakerStatus?: 'OK' | 'FAULT';
+  buzzerStatus?: 'OK' | 'FAULT';
+  sensorsOk?: boolean;
   wifiStatus?: 'CONNECTED' | 'CONNECTING' | 'OFFLINE';
   bleStatus?: 'CONNECTED' | 'ADVERTISING' | 'IDLE';
+  cloudStatus?: 'CONNECTED' | 'DISCONNECTED' | 'ERROR';
   heartbeatIntervalMin?: number;
   lastSeenAt: string;
   updatedAt?: string;
+  uptime?: number;
+  freeHeap?: number;
+  fw?: string;
+  rawPayload?: any;
 }
 
 // Feature 4: False Alarm Feedback

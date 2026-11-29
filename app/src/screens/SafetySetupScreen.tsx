@@ -17,6 +17,7 @@ import {
   PermissionStatus,
   SafetyPermissionsReport,
 } from '../services/PermissionService';
+import { BatteryOptimizationService } from '../services/BatteryOptimizationService';
 import { useAppStore } from '../store/useAppStore';
 import { APP_VERSION_STRING } from '../utils/version';
 import {
@@ -348,6 +349,41 @@ export const SafetySetupScreen: React.FC<SafetySetupScreenProps> = ({
                 <Text style={styles.confirmedText}>Hardware channel ready</Text>
               </View>
             </View>
+
+            {/* Card 5: Battery Optimization & Device Manufacturer Policies */}
+            {Platform.OS === 'android' && (
+              <View style={styles.card}>
+                <View style={styles.cardHeader}>
+                  <View style={[styles.iconCircle, { backgroundColor: '#FEF3C7' }]}>
+                    <ShieldAlert size={22} color="#D97706" />
+                  </View>
+                  <View style={styles.cardTitleContainer}>
+                    <Text style={styles.cardTitle}>Battery & Background Restrictions</Text>
+                    <Text style={styles.cardDesc}>
+                      To prevent Android from killing monitoring when sleeping, set Battery to "Unrestricted".
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={{ marginHorizontal: 16, marginVertical: 8, padding: 10, backgroundColor: '#F8FAFC', borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                  <Text style={{ fontSize: 12, color: '#334155', lineHeight: 18 }}>
+                    • <Text style={{ fontWeight: '700' }}>Samsung / Xiaomi / OnePlus:</Text> Disable "Put app to sleep" and allow Autostart.{'\n'}
+                    • <Text style={{ fontWeight: '700' }}>Force-Stop Note:</Text> Android policy terminates all monitoring if app is force-stopped from Settings until reopened.
+                  </Text>
+                </View>
+
+                <View style={styles.cardFooter}>
+                  <TouchableOpacity
+                    style={styles.actionBtnSecondary}
+                    onPress={() => BatteryOptimizationService.openBatterySettings()}
+                    activeOpacity={0.8}
+                  >
+                    <ExternalLink size={14} color="#1E293B" style={{ marginRight: 6 }} />
+                    <Text style={styles.actionBtnSecondaryText}>Configure Unrestricted</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
           </View>
         )}
 

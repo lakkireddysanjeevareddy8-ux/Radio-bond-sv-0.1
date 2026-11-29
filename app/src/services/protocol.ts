@@ -679,6 +679,9 @@ function categorizeParsedData(parsed: any): ParsedBleMessage {
         pairing_active: parsed.pairing_active,
         token: parsed.token,
         retry_after: parsed.retry_after,
+        radar_status: parsed.radar_status,
+        mic_status: parsed.mic_status,
+        sensors_ok: parsed.sensors_ok,
       },
       raw: parsed,
     };

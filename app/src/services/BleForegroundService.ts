@@ -1,5 +1,7 @@
-import { Platform } from 'react-native';
+import { Platform, NativeModules } from 'react-native';
 import { logger } from '../utils/logger';
+
+const WSGForegroundService = NativeModules?.WSGForegroundService;
 
 class BleForegroundServiceClass {
   public static readonly CHANNEL_ID = 'ble_background_monitoring';
@@ -36,14 +38,29 @@ class BleForegroundServiceClass {
   }
 
   /**
-   * Starts or updates the persistent ongoing foreground service notification.
+   * Starts or updates the genuine connectedDevice Android foreground service.
+   * If the native module is compiled into the APK, triggers ServiceCompat.startForeground().
+   * Otherwise falls back to expo-notifications ongoing persistent notification.
    */
   public async startForegroundNotification(deviceName: string): Promise<void> {
     if (Platform.OS !== 'android') return;
 
     this.currentDeviceName = deviceName || 'Washroom Safety Guardian';
     this.isForegroundActive = true;
+    const statusText = `Connected to ${this.currentDeviceName} — 24/7 safety monitoring active`;
 
+    // 1. Genuine native Android connectedDevice service
+    if (WSGForegroundService && typeof WSGForegroundService.startService === 'function') {
+      try {
+        await WSGForegroundService.startService(this.currentDeviceName, statusText);
+        logger.info('BLE_FG', `Native connectedDevice foreground service started for ${this.currentDeviceName}`);
+        return;
+      } catch (nativeErr: any) {
+        logger.warn('BLE_FG', `Native foreground service start error, falling back to notification: ${nativeErr?.message}`);
+      }
+    }
+
+    // 2. Fallback via expo-notifications
     try {
       await this.initChannel();
       const Notifications = require('expo-notifications');
@@ -52,7 +69,7 @@ class BleForegroundServiceClass {
         identifier: BleForegroundServiceClass.NOTIFICATION_ID,
         content: {
           title: 'Washroom Safety Active',
-          body: `Connected to ${this.currentDeviceName} — 24/7 safety monitoring active`,
+          body: statusText,
           sticky: true,
           autoDismiss: false,
           priority: Notifications.AndroidNotificationPriority.LOW,
@@ -74,7 +91,21 @@ class BleForegroundServiceClass {
     if (Platform.OS !== 'android' || !this.isForegroundActive) return;
 
     this.currentDeviceName = deviceName || this.currentDeviceName || 'Washroom Safety Guardian';
+    const statusText = isReconnecting
+      ? `Reconnecting to ${this.currentDeviceName}...`
+      : `Connected to ${this.currentDeviceName} — 24/7 safety monitoring active`;
 
+    // 1. Genuine native Android connectedDevice service update
+    if (WSGForegroundService && typeof WSGForegroundService.updateStatus === 'function') {
+      try {
+        await WSGForegroundService.updateStatus(this.currentDeviceName, statusText, !isReconnecting);
+        return;
+      } catch (nativeErr) {
+        // Fall back to notification update
+      }
+    }
+
+    // 2. Fallback via expo-notifications
     try {
       await this.initChannel();
       const Notifications = require('expo-notifications');
@@ -83,9 +114,7 @@ class BleForegroundServiceClass {
         identifier: BleForegroundServiceClass.NOTIFICATION_ID,
         content: {
           title: 'Washroom Safety Guardian',
-          body: isReconnecting
-            ? `Reconnecting to ${this.currentDeviceName}...`
-            : `Connected to ${this.currentDeviceName} — 24/7 safety monitoring active`,
+          body: statusText,
           sticky: true,
           autoDismiss: false,
           priority: Notifications.AndroidNotificationPriority.LOW,
@@ -99,13 +128,24 @@ class BleForegroundServiceClass {
   }
 
   /**
-   * Dismisses the persistent ongoing notification when disconnected or idle.
+   * Dismisses the persistent ongoing notification and stops foreground service.
    */
   public async stopForegroundNotification(): Promise<void> {
     if (Platform.OS !== 'android') return;
 
     this.isForegroundActive = false;
 
+    // 1. Genuine native Android connectedDevice service stop
+    if (WSGForegroundService && typeof WSGForegroundService.stopService === 'function') {
+      try {
+        await WSGForegroundService.stopService();
+        logger.info('BLE_FG', 'Native connectedDevice foreground service stopped');
+      } catch (nativeErr: any) {
+        logger.warn('BLE_FG', `Native foreground service stop error: ${nativeErr?.message}`);
+      }
+    }
+
+    // 2. Fallback via expo-notifications dismiss
     try {
       const Notifications = require('expo-notifications');
       await Notifications.dismissNotificationAsync(BleForegroundServiceClass.NOTIFICATION_ID);
@@ -117,4 +157,5 @@ class BleForegroundServiceClass {
 }
 
 export const BleForegroundService = new BleForegroundServiceClass();
+
 

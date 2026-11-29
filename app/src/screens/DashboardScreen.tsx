@@ -18,7 +18,7 @@ import { useConnectionStore } from '../store/useConnectionStore';
 import { DeviceConnectionService } from '../services/deviceConnectionService';
 import { DeviceCommunicationService } from '../services/DeviceCommunicationService';
 import { strings } from '../constants/strings';
-import { colors, typography, spacing, borderRadius, shadows, TOUCH_TARGET } from '../utils/theme';
+import { colors, typography, spacing, borderRadius, shadows, TOUCH_TARGET, toneColors } from '../utils/theme';
 import { APP_VERSION_STRING } from '../utils/version';
 import { SafetyStatusCard } from '../components/SafetyStatusCard';
 import { DeviceHealthBar, DeviceDiagnosticsSection } from '../components/DeviceHealthBar';
@@ -52,7 +52,11 @@ import {
   RefreshCw,
   Sparkles,
   ChevronRight,
+  Cloud,
+  CloudOff,
+  Cpu,
 } from 'lucide-react-native';
+import { DeviceProvisioningService } from '../services/deviceProvisioningService';
 import { ConnectionManager } from '../services/ConnectionManager';
 import { BluetoothService } from '../services/bluetoothService';
 import { PermissionPrimerModal } from '../components/PermissionPrimerModal';
@@ -96,6 +100,26 @@ export const DashboardScreen: React.FC = () => {
   const [showCaregiversModal, setShowCaregiversModal] = useState<boolean>(false);
   const [showBatteryOptModal, setShowBatteryOptModal] = useState<boolean>(false);
   const [isPullRefreshing, setIsPullRefreshing] = useState<boolean>(false);
+  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(true);
+
+  // Periodic Cloud Ingress reachability check
+  useEffect(() => {
+    let mounted = true;
+    const checkCloud = async () => {
+      try {
+        const ok = await DeviceProvisioningService.checkCloudConnectivity(3500);
+        if (mounted) setIsCloudConnected(ok);
+      } catch {
+        if (mounted) setIsCloudConnected(false);
+      }
+    };
+    checkCloud();
+    const interval = setInterval(checkCloud, 30000);
+    return () => {
+      mounted = false;
+      clearInterval(interval);
+    };
+  }, []);
 
   const handleDashboardRefresh = async () => {
     setIsPullRefreshing(true);
@@ -196,6 +220,17 @@ export const DashboardScreen: React.FC = () => {
     telemetry?.timestamp && Date.now() - new Date(telemetry.timestamp).getTime() < 30000
   );
   const isDeviceConnected = isBleConnected || (isWifiConnected && (isOnline || hasFreshTelemetry));
+
+  const isSensorsOk = isDeviceConnected && deviceHealth?.sensorsOk !== false && deviceHealth?.radarStatus !== 'FAULT' && deviceHealth?.micStatus !== 'FAULT';
+  const isSensorsDegraded = isDeviceConnected && deviceHealth?.radarStatus === 'OK' && deviceHealth?.micStatus === 'FAULT';
+  const sensorTone = !isDeviceConnected ? 'offline' : isSensorsOk ? 'safe' : isSensorsDegraded ? 'warning' : 'emergency';
+  const sensorLabel = !isDeviceConnected
+    ? 'Sensors: Offline'
+    : isSensorsOk
+    ? 'Sensors: OK'
+    : isSensorsDegraded
+    ? 'Sensors: Radar OK • Mic FAULT'
+    : 'Sensors: FAULT';
 
   let safetyStatus:
     | 'SAFE'
@@ -337,8 +372,37 @@ export const DashboardScreen: React.FC = () => {
               label={
                 isWifiConnected
                   ? `Wi-Fi: Connected${activeSsid ? ` (${activeSsid})` : ''}`
-                  : 'Wi-Fi: Not connected - tap to set up'
+                  : 'Wi-Fi: Not connected'
               }
+              size="sm"
+            />
+          </TouchableOpacity>
+
+          {/* Cloud Status Pill */}
+          <Pill
+            tone={isCloudConnected ? 'safe' : 'warning'}
+            icon={
+              isCloudConnected ? (
+                <Cloud size={12} color={colors.safeText} />
+              ) : (
+                <CloudOff size={12} color={colors.warningText} />
+              )
+            }
+            label={isCloudConnected ? 'Cloud: Active' : 'Cloud: Offline'}
+            size="sm"
+          />
+
+          {/* Sensors Status Pill */}
+          <TouchableOpacity
+            activeOpacity={0.7}
+            onPress={() => navigation.navigate('HardwareDiagnostics')}
+            accessibilityRole="button"
+            accessibilityLabel={`Hardware sensors status: ${sensorLabel}. Tap to open diagnostics.`}
+          >
+            <Pill
+              tone={sensorTone}
+              icon={<Cpu size={12} color={toneColors(sensorTone).icon} />}
+              label={sensorLabel}
               size="sm"
             />
           </TouchableOpacity>
@@ -428,6 +492,40 @@ export const DashboardScreen: React.FC = () => {
                 </View>
                 <Text style={styles.offlineDesc}>
                   The connected WSG-01 device is running an older protocol version. Please update the device firmware to ensure full compatibility.
+                </Text>
+              </Card>
+            )}
+
+            {/* Device Disconnected Interruption Warning */}
+            {!isBleConnected && !isWifiConnected && (
+              <Card tone="emergency" style={[styles.offlineCard, { marginBottom: spacing.md }]}>
+                <View style={styles.offlineHeader}>
+                  <View style={styles.offlineTitleWrap}>
+                    <AlertTriangle size={18} color={colors.emergencyText} style={{ marginRight: 8 }} />
+                    <Text style={[styles.offlineTitle, { color: colors.emergencyText }]}>
+                      Monitoring Interrupted: Device Offline
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.offlineDesc}>
+                  Washroom Safety Guardian is disconnected from both Bluetooth and Wi-Fi. Emergency fall and stillness events cannot reach this mobile device until connection is restored.
+                </Text>
+              </Card>
+            )}
+
+            {/* Radar Sensor Fault Warning */}
+            {isBleConnected && deviceHealth?.radarStatus === 'FAULT' && (
+              <Card tone="emergency" style={[styles.offlineCard, { marginBottom: spacing.md }]}>
+                <View style={styles.offlineHeader}>
+                  <View style={styles.offlineTitleWrap}>
+                    <AlertTriangle size={18} color={colors.emergencyText} style={{ marginRight: 8 }} />
+                    <Text style={[styles.offlineTitle, { color: colors.emergencyText }]}>
+                      Hardware Alert: Radar Sensor Fault
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.offlineDesc}>
+                  The LD2410 24GHz mmWave radar is reporting a hardware fault over UART2 (GPIO16/17). Fall and presence monitoring is degraded. Tap Sensors badge to run diagnostics.
                 </Text>
               </Card>
             )}
@@ -625,9 +723,20 @@ export const DashboardScreen: React.FC = () => {
                 </View>
               </View>
 
-              <Text style={[styles.detailsGroupTitle, { marginTop: spacing.md }]}>
-                Diagnostics & Hardware Health
-              </Text>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: spacing.md, marginBottom: 4 }}>
+                <Text style={styles.detailsGroupTitle}>
+                  Diagnostics & Hardware Health
+                </Text>
+                <TouchableOpacity
+                  onPress={() => navigation.navigate('HardwareDiagnostics')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Run Hardware Self-Test"
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: colors.primary }}>
+                    Self-Test $\rightarrow$
+                  </Text>
+                </TouchableOpacity>
+              </View>
               <DeviceDiagnosticsSection
                 health={deviceHealth}
                 radarActive={telemetry?.presence !== undefined}

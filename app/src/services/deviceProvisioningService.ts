@@ -98,10 +98,7 @@ export class DeviceProvisioningService {
   public static getEffectiveWifiStatus(
     realStatus: 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING' | 'FAILED'
   ): 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING' | 'FAILED' {
-    if (typeof __DEV__ !== 'undefined' && __DEV__) {
-      const isFake = useAppStore.getState().fakeWifiConnected;
-      if (isFake) return 'CONNECTED';
-    }
+    // Strictly report genuine physical hardware status - never simulate
     return realStatus;
   }
 

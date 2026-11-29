@@ -76,7 +76,8 @@
         }
       ],
       "expo-secure-store",
-      "@sentry/react-native"
+      "@sentry/react-native",
+      "./plugins/withWSGForegroundService"
     ],
     "web": {
       "favicon": "./assets/favicon.png"

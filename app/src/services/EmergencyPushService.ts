@@ -112,6 +112,11 @@ class EmergencyPushServiceClass {
     const locationShared = Boolean(rawPayload.locationShared ?? rawPayload.data?.locationShared);
     const ownerName = rawPayload.ownerName || rawPayload.data?.ownerName;
     const status = rawPayload.status || rawPayload.data?.status || 'active';
+    const room =
+      rawPayload.room ||
+      rawPayload.locationLabel ||
+      (rawPayload.data && (rawPayload.data.room || rawPayload.data.locationLabel)) ||
+      'Master Washroom';
 
     const emergencyEvent: EmergencyEvent = {
       id: eventId,
@@ -129,7 +134,7 @@ class EmergencyPushServiceClass {
       locationLat: locationLat !== undefined ? Number(locationLat) : undefined,
       locationLng: locationLng !== undefined ? Number(locationLng) : undefined,
       locationShared: locationShared,
-      metadata: { ownerName },
+      metadata: { ownerName, room },
     };
 
     logger.info('EMERGENCY', `Dispatching emergency alert: ${eventId} (${severity}, ${emergencyEvent.trigger})`, {

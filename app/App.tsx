@@ -85,9 +85,25 @@ export default function App() {
           }
         });
 
-        // 2. Notification response / tap listener (background or foreground)
-        responseSub = Notifications.addNotificationResponseReceivedListener((response: any) => {
+        // 2. Notification response / action button listener (background, lockscreen, or foreground)
+        responseSub = Notifications.addNotificationResponseReceivedListener(async (response: any) => {
+          const actionIdentifier = response?.actionIdentifier;
           const data = response?.notification?.request?.content?.data;
+          const eventId = data?.eventId || data?.id;
+          const deviceId = data?.deviceId;
+
+          if (actionIdentifier === 'ACKNOWLEDGE') {
+            console.log('[App] Emergency acknowledged directly from notification action:', eventId);
+            if (eventId) {
+              await deviceService.acknowledgeEmergency(eventId, deviceId).catch((err: any) => {
+                console.warn('[App] Acknowledge from notification error:', err);
+              });
+            }
+            EmergencySoundService.stopAll();
+            return;
+          }
+
+          // Tapped notification body or 'VIEW_EMERGENCY' action:
           if (data && (data.type === 'WSG01_EMERGENCY' || data.type === 'EMERGENCY')) {
             EmergencyPushService.handleIncomingPush(data);
           }

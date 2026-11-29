@@ -6,6 +6,7 @@ import {
   Wifi,
   WifiOff,
   Clock,
+  Zap,
   Radio,
   Mic,
   Volume2,
@@ -107,19 +108,21 @@ export const DeviceHealthBar: React.FC<DeviceHealthBarProps> = ({
 
       {/* 3 Metric Chips Row */}
       <View style={styles.chipsRow}>
-        {/* 1. Battery Chip */}
+        {/* 1. Battery / Power Chip */}
         <View style={styles.chip}>
-          <View style={[styles.chipIconBox, { backgroundColor: toneColors(batteryTone).bg }]}>
+          <View style={[styles.chipIconBox, { backgroundColor: batteryPct !== null ? toneColors(batteryTone).bg : colors.surfaceAlt }]}>
             {isLowBattery ? (
               <BatteryLow size={15} color={batteryColor} />
-            ) : (
+            ) : batteryPct !== null ? (
               <Battery size={15} color={batteryColor} />
+            ) : (
+              <Zap size={15} color={colors.primary} />
             )}
           </View>
           <View style={styles.chipTextWrap}>
-            <Text style={styles.chipLabel}>Battery</Text>
-            <Text style={[styles.chipValue, { color: batteryPct !== null ? batteryColor : colors.textSecondary }]}>
-              {batteryPct !== null ? `${batteryPct}%` : 'Unknown'}
+            <Text style={styles.chipLabel}>{batteryPct !== null ? 'Battery' : 'Power'}</Text>
+            <Text style={[styles.chipValue, { color: batteryPct !== null ? batteryColor : colors.textPrimary }]}>
+              {batteryPct !== null ? `${batteryPct}%` : 'Mains (AC)'}
             </Text>
           </View>
         </View>
@@ -176,9 +179,10 @@ export const DeviceDiagnosticsSection: React.FC<{
     return 'emergency';
   };
 
-  const radarStatus = health?.radarStatus || (radarActive ? 'ACTIVE' : 'Unknown');
-  const micStatus = health?.micLevel !== undefined ? `${health.micLevel.toFixed(0)} dB` : 'Unknown';
-  const speakerStatus = health?.speakerStatus || 'Unknown';
+  const radarStatus = health?.radarStatus || (radarActive ? 'OK' : 'Unknown');
+  const micStatus = health?.micStatus || (health?.micLevel !== undefined ? `${health.micLevel.toFixed(0)} dB` : 'FAULT');
+  const speakerStatus = health?.speakerStatus || 'OK';
+  const buzzerStatus = health?.buzzerStatus || 'OK';
   const heartbeatStatus = health?.lastSeenAt ? 'OK' : 'Unknown';
 
   return (

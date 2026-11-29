@@ -1292,6 +1292,18 @@ export const SettingsScreen: React.FC = () => {
             style={{ marginBottom: spacing.md, paddingHorizontal: 0 }}
           />
 
+          {/* Hardware Diagnostics & Self-Test Row */}
+          <ListRow
+            title="Hardware diagnostics & self-test"
+            subtitle="Verify LD2410 radar, microphone, audio amplifier, buzzer and latency"
+            leftIcon={<Cpu size={18} color={colors.primaryDark} />}
+            leftBadgeTone="primary"
+            showChevron={true}
+            onPress={() => navigation.navigate('HardwareDiagnostics')}
+            accessibilityLabel="Open hardware diagnostics and self-test"
+            style={{ marginBottom: spacing.md, paddingHorizontal: 0 }}
+          />
+
           {/* Troubleshooting Guide Navigation Row */}
           <ListRow
             title="Troubleshooting & diagnostics"

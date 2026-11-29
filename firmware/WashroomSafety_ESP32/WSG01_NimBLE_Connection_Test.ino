@@ -258,7 +258,10 @@ void sendEmergencyToBackend(const String &eventJson) {
   HTTPClient http;
   http.begin(BACKEND_EMERGENCY_URL);
   http.addHeader("Content-Type", "application/json");
-  // Add the backend's verified authorization header here when its contract is known.
+  http.addHeader("x-device-id", DEVICE_ID);
+  if (tokenIsConfigured()) {
+    http.addHeader("x-device-token", deviceToken);
+  }
   int code = http.POST(eventJson);
   Serial.printf("[BACKEND] HTTP status: %d\n", code);
   http.end();

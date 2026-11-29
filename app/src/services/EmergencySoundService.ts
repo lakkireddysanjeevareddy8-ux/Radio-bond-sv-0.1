@@ -13,8 +13,8 @@ import { EmergencyEvent } from '../types';
  * - Action buttons: [ OPEN ALERT ], [ I'M CHECKING ]
  */
 class EmergencySoundServiceClass {
-  public static readonly CHANNEL_ID = 'emergency_alerts';
-  public static readonly CHANNEL_NAME = 'Emergency Alerts';
+  public static readonly CHANNEL_ID = 'emergency_alerts_v2';
+  public static readonly CHANNEL_NAME = 'Emergency Alerts (Life Safety)';
   public static readonly MAINTENANCE_CHANNEL_ID = 'device_maintenance';
   public static readonly MAINTENANCE_CHANNEL_NAME = 'Device Maintenance & Health';
 
@@ -52,6 +52,28 @@ class EmergencySoundServiceClass {
           enableVibrate: true,
           showBadge: true,
         });
+
+        // Register interactive notification action categories for heads-up & lockscreen
+        try {
+          await Notifications.setNotificationCategoryAsync('emergency', [
+            {
+              identifier: 'VIEW_EMERGENCY',
+              buttonTitle: 'View Emergency',
+              options: {
+                opensAppToForeground: true,
+              },
+            },
+            {
+              identifier: 'ACKNOWLEDGE',
+              buttonTitle: 'Acknowledge',
+              options: {
+                opensAppToForeground: false,
+              },
+            },
+          ]);
+        } catch (catErr) {
+          console.warn('[EmergencySoundService] Category registration note:', catErr);
+        }
 
         // Maintenance & offline channel: strictly DEFAULT priority, NO siren, NO DND bypass
         await Notifications.setNotificationChannelAsync(EmergencySoundServiceClass.MAINTENANCE_CHANNEL_ID, {
@@ -266,10 +288,13 @@ class EmergencySoundServiceClass {
 
     const durationText = this.formatDuration(event.presenceDuration);
     const deviceName = event.deviceName || 'Washroom Safety Guardian';
+    const severity = event.severity || 'CRITICAL';
+    const location = (event.metadata?.room as string) || (event as any).room || 'Washroom';
+    const timeStr = event.timestamp ? new Date(event.timestamp).toLocaleTimeString() : new Date().toLocaleTimeString();
 
     const body = isTest
-      ? `[TEST MODE] Emergency alert pipeline verification. Device: ${deviceName}. Tap to open alarm screen.`
-      : `A configured emergency condition has been detected.\nDevice: ${deviceName}\nStatus: CRITICAL\nPresence: ${durationText}\nTap to check on person.`;
+      ? `[TEST MODE] Emergency pipeline verification.\nDevice: ${deviceName} | Location: ${location}\nTime: ${timeStr} | Tap to open alarm.`
+      : `CRITICAL SAFETY ALERT\nDevice: ${deviceName} (${location})\nSeverity: ${severity} | Time: ${timeStr}\nPresence: ${durationText}\nTap to check on person.`;
 
     // 3. Dispatch OS-level high importance notification
     this.sendSystemNotification(title, body, event.trigger || 'EMERGENCY', event);
@@ -307,6 +332,9 @@ class EmergencySoundServiceClass {
     trigger: string = 'EMERGENCY',
     event?: EmergencyEvent
   ): void {
+    const location = (event?.metadata?.room as string) || (event as any)?.room || 'Washroom';
+    const isTest = Boolean(event?.isTestAlert || event?.isTest);
+
     // 1. Native Android & iOS Notification Dispatch via expo-notifications
     if (Platform.OS !== 'web') {
       try {
@@ -319,14 +347,19 @@ class EmergencySoundServiceClass {
             channelId: EmergencySoundServiceClass.CHANNEL_ID,
             priority: Notifications.AndroidNotificationPriority.MAX,
             categoryIdentifier: 'emergency',
+            vibrate: [0, 1000, 500, 1000, 500, 1000],
             data: {
               type: 'WSG01_EMERGENCY',
               eventId: event?.eventId || event?.id,
               deviceId: event?.deviceId,
               deviceName: event?.deviceName,
+              severity: event?.severity || 'CRITICAL',
+              locationLabel: location,
+              room: location,
               trigger: trigger,
               timestamp: event?.timestamp || new Date().toISOString(),
               status: 'ACTIVE',
+              isTestAlert: isTest,
             },
           },
           trigger: null, // deliver immediately
