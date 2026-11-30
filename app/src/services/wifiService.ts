@@ -8,6 +8,7 @@ export interface DiscoveredWifiNetwork {
   signalLevel: 'Excellent' | 'Good' | 'Fair';
   security: 'WPA3' | 'WPA2' | 'WPA' | 'OPEN';
   channel?: number;
+  isSaved?: boolean;
 }
 
 export type WifiPermissionStatus = 'GRANTED' | 'DENIED' | 'PERMANENTLY_DENIED' | 'UNSUPPORTED';

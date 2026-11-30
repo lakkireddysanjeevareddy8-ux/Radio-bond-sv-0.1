@@ -87,6 +87,13 @@ bool pairingWindowActive = false;
 uint32_t pairingWindowStartedMs = 0;
 
 bool wifiConnecting = false;
+uint8_t wifiRetryCount = 0;
+static const uint8_t MAX_WIFI_RETRIES = 3;
+uint32_t nextWifiRetryMs = 0;
+bool isProvisioningAttempt = false;
+String pendingSSID = "";
+String pendingPassword = "";
+
 bool isWifiScanning = false;
 bool isEmittingScan = false;
 int scanTotalFound = 0;
@@ -217,33 +224,58 @@ void setAlarm(bool enabled) {
 
 // ------------------------- WIFI -------------------------
 void publishWifiStatus(const char *status) {
-  String extra = "\"ssid\":\"" + savedSSID + "\",\"ip\":\"" +
+  String currentSSID = (WiFi.status() == WL_CONNECTED) ? (savedSSID.length() ? savedSSID : pendingSSID) : savedSSID;
+  String extra = "\"ssid\":\"" + currentSSID + "\",\"ip\":\"" +
     (WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : String("")) +
-    "\",\"saved\":\"" + (savedSSID.length() ? "true" : "false") + "\"";
+    "\",\"saved\":\"" + (savedSSID.length() ? "true" : "false") + "\"" +
+    ",\"saved_ssid\":\"" + savedSSID + "\"";
   sendStatus(status, extra);
 }
 
-void beginWifiConnection() {
-  if (!savedSSID.length()) {
+void beginWifiConnection(const String &targetSSID, const String &targetPass, bool isNewProv = false) {
+  if (!targetSSID.length()) {
     publishWifiStatus("NO_SSID");
     return;
   }
   Serial.printf("[MEM] Before WiFi: %u, largest: %u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
-  if (!WiFi.mode(WIFI_STA)) { sendError("WIFI_INIT_FAILED", "WiFi initialization failed"); return; }
-  WiFi.begin(savedSSID.c_str(), savedPassword.c_str());
+  if (!WiFi.mode(WIFI_STA)) {
+    sendError("WIFI_INIT_FAILED", "WiFi initialization failed");
+    return;
+  }
+
+  isProvisioningAttempt = isNewProv;
+  if (isNewProv) {
+    pendingSSID = targetSSID;
+    pendingPassword = targetPass;
+  } else {
+    pendingSSID = "";
+    pendingPassword = "";
+  }
+
+  WiFi.disconnect(false, false);
+  delay(50);
+  WiFi.begin(targetSSID.c_str(), targetPass.length() ? targetPass.c_str() : nullptr);
   wifiConnecting = true;
   lastWifiAttemptMs = millis();
   publishWifiStatus("CONNECTING");
+  Serial.printf("[WIFI] Connecting to SSID: %s (new=%d)\n", targetSSID.c_str(), isNewProv);
+}
+
+void startSavedWifiReconnection() {
+  if (!savedSSID.length()) {
+    Serial.println("[WIFI] No saved Wi-Fi credentials in NVS");
+    publishWifiStatus("DISCONNECTED");
+    return;
+  }
+  wifiRetryCount = 0;
+  nextWifiRetryMs = 0;
+  beginWifiConnection(savedSSID, savedPassword, false);
 }
 
 void saveWifiCredentials(const String &ssid, const String &pass) {
-  savedSSID = ssid;
-  savedPassword = pass;
-  preferences.begin("wsg01", false);
-  preferences.putString("ssid", savedSSID);
-  preferences.putString("pass", savedPassword);
-  preferences.end();
-  beginWifiConnection();
+  // Try connecting first with pending credentials; do NOT overwrite valid savedSSID/savedPassword
+  // until connection is verified in loop()!
+  beginWifiConnection(ssid, pass, true);
 }
 
 void sendEmergencyToBackend(const String &eventJson) {
@@ -365,6 +397,15 @@ if (cmd == "GET_STATUS") {
   response["protocol"] = PROTOCOL_VERSION;
   response["fw"] = FIRMWARE_VERSION;
   response["pairing_active"] = pairingOpen;
+  response["saved_ssid"] = savedSSID;
+  response["wifi_saved"] = (savedSSID.length() > 0);
+  if (WiFi.status() == WL_CONNECTED) {
+    response["ssid"] = savedSSID;
+    response["ip"] = WiFi.localIP().toString();
+  } else {
+    response["ssid"] = "";
+    response["ip"] = "";
+  }
 
   if (pairingOpen) {
     response["token"] = deviceToken;
@@ -390,15 +431,41 @@ if (cmd == "GET_STATUS") {
 
 }
   if (cmd == "PROV_WIFI") {
-    if (doc["ssid"].isNull() || (doc["pass"].isNull() && doc["password"].isNull())) {
-      sendError("NO_SSID", "SSID or password missing", "PROV_WIFI");
+    if (doc["ssid"].isNull()) {
+      sendError("NO_SSID", "SSID missing", "PROV_WIFI");
       return;
     }
     if (!tokenMatches(doc)) {
       sendError("AUTH_FAILED", "Valid device token required", "PROV_WIFI");
       return;
     }
-    saveWifiCredentials(String((const char *)doc["ssid"]), String(doc["pass"] | (doc["password"] | "")));
+    // Check if user requested reconnecting to saved network without password
+    bool useSaved = doc["use_saved"] | false;
+    String targetSSID = String((const char *)doc["ssid"]);
+    if (useSaved || (doc["pass"].isNull() && doc["password"].isNull())) {
+      if (savedSSID.length() && targetSSID == savedSSID) {
+        Serial.printf("[WIFI] Reconnecting to saved SSID: %s using stored credentials\n", savedSSID.c_str());
+        startSavedWifiReconnection();
+        return;
+      } else if (!doc["open"].isNull() && doc["open"] == true) {
+        // Open network without password
+        saveWifiCredentials(targetSSID, "");
+        return;
+      } else {
+        sendError("NO_CREDENTIALS", "Password required for new network", "PROV_WIFI");
+        return;
+      }
+    }
+    saveWifiCredentials(targetSSID, String(doc["pass"] | (doc["password"] | "")));
+    return;
+  }
+
+  if (cmd == "RECONNECT_WIFI") {
+    if (!tokenMatches(doc)) {
+      sendError("AUTH_FAILED", "Valid device token required", "RECONNECT_WIFI");
+      return;
+    }
+    startSavedWifiReconnection();
     return;
   }
 
@@ -715,7 +782,14 @@ void setup() {
   Serial.println("[DEBUG] Microphone disabled");
   Serial.printf("[MEM] Free heap: %u bytes\n", (unsigned)ESP.getFreeHeap());
   Serial.printf("[MEM] Largest free block: %u bytes\n", (unsigned)ESP.getMaxAllocHeap());
-  Serial.println("[DEBUG] Saved WiFi auto-start disabled for first test; provision from app.");
+
+  // Automatic non-blocking reconnection to last saved Wi-Fi on boot
+  if (savedSSID.length()) {
+    Serial.printf("[WIFI] Auto-reconnecting to saved Wi-Fi: %s\n", savedSSID.c_str());
+    startSavedWifiReconnection();
+  } else {
+    Serial.println("[WIFI] No saved Wi-Fi network; awaiting provisioning from app.");
+  }
 
   Serial.println("[SECURITY] Pairing token is stored in NVS and is never printed to Serial.");
   Serial.println("[SECURITY] GET_STATUS exposes it only during the five-minute pairing window.");
@@ -809,14 +883,55 @@ void loop() {
   if (WiFi.status() == WL_CONNECTED) {
     if (wifiConnecting) {
       wifiConnecting = false;
+      wifiRetryCount = 0;
+      nextWifiRetryMs = 0;
+
+      // If this was a new provisioning attempt, permanently persist the verified credentials
+      if (isProvisioningAttempt && pendingSSID.length()) {
+        savedSSID = pendingSSID;
+        savedPassword = pendingPassword;
+        preferences.begin("wsg01", false);
+        preferences.putString("ssid", savedSSID);
+        preferences.putString("pass", savedPassword);
+        preferences.end();
+        isProvisioningAttempt = false;
+        pendingSSID = "";
+        pendingPassword = "";
+        Serial.printf("[WIFI] New credentials verified and saved to NVS: %s\n", savedSSID.c_str());
+      }
+
       publishWifiStatus("CONNECTED");
       Serial.print("[WIFI] Connected, IP: ");
       Serial.println(WiFi.localIP());
     }
-  } else if (wifiConnecting && millis() - lastWifiAttemptMs > 20000UL) {
+  } else if (wifiConnecting && millis() - lastWifiAttemptMs > 15000UL) {
     wifiConnecting = false;
-    Serial.printf("[WIFI] Timeout, status=%d, heap=%u\n", WiFi.status(), ESP.getFreeHeap());
-    publishWifiStatus("WIFI_TIMEOUT");
+    Serial.printf("[WIFI] Attempt timed out, status=%d, heap=%u\n", WiFi.status(), ESP.getFreeHeap());
+
+    if (isProvisioningAttempt) {
+      // New credentials failed to connect; discard pending, keep existing valid saved credentials untouched!
+      isProvisioningAttempt = false;
+      pendingSSID = "";
+      pendingPassword = "";
+      Serial.println("[WIFI] Provisioning failed. Existing saved credentials preserved.");
+      publishWifiStatus("WIFI_FAILED");
+    } else {
+      // Reconnecting to saved network failed; schedule next controlled retry with exponential backoff
+      wifiRetryCount++;
+      if (wifiRetryCount < MAX_WIFI_RETRIES) {
+        uint32_t backoffDelay = (wifiRetryCount == 1) ? 5000UL : (wifiRetryCount == 2) ? 15000UL : 30000UL;
+        nextWifiRetryMs = millis() + backoffDelay;
+        Serial.printf("[WIFI] Retry %d/%d scheduled in %u ms\n", wifiRetryCount, MAX_WIFI_RETRIES, (unsigned)backoffDelay);
+        publishWifiStatus("CONNECTING");
+      } else {
+        Serial.println("[WIFI] Max reconnection retries reached. Awaiting manual trigger or next reboot.");
+        publishWifiStatus("WIFI_TIMEOUT");
+      }
+    }
+  } else if (!wifiConnecting && nextWifiRetryMs != 0 && millis() >= nextWifiRetryMs) {
+    nextWifiRetryMs = 0;
+    Serial.printf("[WIFI] Executing retry %d to saved SSID: %s\n", wifiRetryCount, savedSSID.c_str());
+    beginWifiConnection(savedSSID, savedPassword, false);
   }
 
   if (millis() - lastHeartbeatMs >= HEARTBEAT_INTERVAL_MS) {

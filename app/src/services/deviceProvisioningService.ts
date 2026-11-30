@@ -9,6 +9,8 @@ export interface ProvisioningCredentials {
   password?: string;
   customDeviceName?: string;
   room?: string;
+  useSaved?: boolean;
+  isOpen?: boolean;
 }
 
 export interface ProvisioningResult {
@@ -157,7 +159,8 @@ export class DeviceProvisioningService {
     const payload = JSON.stringify({
       cmd: 'PROV_WIFI',
       ssid: creds.ssid.trim(),
-      pass: creds.password || '',
+      ...(creds.useSaved ? { use_saved: true } : { pass: creds.password || '' }),
+      ...(creds.isOpen ? { open: true } : {}),
       ...(storedToken ? { token: storedToken } : {}),
       name: creds.customDeviceName?.trim() || session.device.name,
       room: creds.room || 'Washroom',
@@ -322,5 +325,37 @@ export class DeviceProvisioningService {
       rssi: assignedRssi,
       ssid: assignedSsid || creds.ssid,
     };
+  }
+
+  /**
+   * Forgets the currently saved Wi-Fi network on the ESP32.
+   * Completely clears credentials from ESP32 NVS securely.
+   */
+  public static async forgetWifi(
+    session: ConnectedBleSession | null | undefined
+  ): Promise<boolean> {
+    if (!session || !session.provisionChar) {
+      throw new Error('Bluetooth connection required to forget saved network.');
+    }
+
+    let storedToken = (await SecureTokenStorage.getDeviceToken(session.device.id, [session.device.name])) || undefined;
+
+    const payload = JSON.stringify({
+      cmd: 'FORGET_WIFI',
+      ...(storedToken ? { token: storedToken } : {}),
+      ts: Date.now(),
+    });
+
+    const encoder = new TextEncoder();
+    const encodedBytes = encoder.encode(payload);
+
+    if (session.provisionChar.writeValueWithResponse) {
+      await session.provisionChar.writeValueWithResponse(encodedBytes);
+    } else {
+      await session.provisionChar.writeValue(encodedBytes);
+    }
+
+    logger.info('PROVISIONING', 'Sent FORGET_WIFI command to ESP32');
+    return true;
   }
 }

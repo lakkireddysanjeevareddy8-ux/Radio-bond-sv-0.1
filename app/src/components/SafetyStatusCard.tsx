@@ -19,6 +19,9 @@ import {
 
 export type SafetyStatusType =
   | 'SAFE'
+  | 'LIMITED_PROTECTION'
+  | 'SENSOR_FAULT'
+  | 'DATA_STALE'
   | 'MONITORING'
   | 'CHECKING'
   | 'INACTIVE_DETECTED'
@@ -30,9 +33,10 @@ export type SafetyStatusType =
 
 interface Props {
   status: SafetyStatusType;
+  customExplanation?: string;
 }
 
-export const SafetyStatusCard: React.FC<Props> = ({ status }) => {
+export const SafetyStatusCard: React.FC<Props> = ({ status, customExplanation }) => {
   let title = 'All clear';
   let subtitle = 'Washroom is empty. System is actively monitoring.';
   let tone: Tone = 'safe';
@@ -40,6 +44,24 @@ export const SafetyStatusCard: React.FC<Props> = ({ status }) => {
   let IconComponent = ShieldCheck;
 
   switch (status) {
+    case 'LIMITED_PROTECTION':
+      title = 'Limited Protection';
+      subtitle = customExplanation || 'Radar is active but microphone is degraded. Fall detection is operational; voice call-out is disabled.';
+      tone = 'warning';
+      IconComponent = AlertTriangle;
+      break;
+    case 'SENSOR_FAULT':
+      title = 'Sensor Fault Detected';
+      subtitle = customExplanation || 'Radar sensor is reporting hardware fault. Safety monitoring cannot verify occupant presence.';
+      tone = 'warning';
+      IconComponent = AlertTriangle;
+      break;
+    case 'DATA_STALE':
+      title = 'Monitoring Data Stale';
+      subtitle = customExplanation || 'Sensor telemetry has not updated recently. Verification required before declaring all clear.';
+      tone = 'warning';
+      IconComponent = AlertTriangle;
+      break;
     case 'MONITORING':
       title = 'Someone is inside';
       subtitle = 'Movement detected. Monitoring calmly.';

@@ -85,7 +85,9 @@ export const DeviceOnboardingScreen: React.FC<DeviceOnboardingScreenProps> = ({
   const [discoveredDevice, setDiscoveredDevice] = useState<DiscoveredBleDevice | null>(null);
   const [bleSession, setBleSession] = useState<ConnectedBleSession | null>(null);
 
-  // Wi-Fi state
+  const [savedSsidOnDevice, setSavedSsidOnDevice] = useState<string>('');
+  const [isDeviceWifiConnected, setIsDeviceWifiConnected] = useState<boolean>(false);
+  const [deviceIpAddress, setDeviceIpAddress] = useState<string>('');
   const [isWifiEnabled, setIsWifiEnabled] = useState<boolean>(true);
   const [isWifiTurnedOff, setIsWifiTurnedOff] = useState<boolean>(false);
   const [wifiPermissionDenied, setWifiPermissionDenied] = useState<boolean>(false);
@@ -286,6 +288,41 @@ export const DeviceOnboardingScreen: React.FC<DeviceOnboardingScreenProps> = ({
       const session = await ConnectionManager.connect(discoveredDevice);
       setBleSession(session);
 
+      // Check saved Wi-Fi on device via GET_STATUS
+      try {
+        const tokenPromise = new Promise<any>((resolve) => {
+          let t: any = null;
+          const unsub = BluetoothService.addNotificationListener((resp) => {
+            if (resp && (resp.saved_ssid !== undefined || resp.wifi_saved !== undefined || resp.status !== undefined)) {
+              clearTimeout(t);
+              unsub();
+              resolve(resp);
+            }
+          });
+          t = setTimeout(() => {
+            unsub();
+            resolve(null);
+          }, 2000);
+        });
+
+        await BluetoothService.sendCommand(session, { cmd: 'GET_STATUS' });
+        const statusResp = await tokenPromise;
+        if (statusResp) {
+          if (statusResp.saved_ssid) {
+            setSavedSsidOnDevice(statusResp.saved_ssid);
+          }
+          if (statusResp.status === 'CONNECTED' && statusResp.ssid) {
+            setIsDeviceWifiConnected(true);
+            setDeviceIpAddress(statusResp.ip || '');
+            if (!savedSsidOnDevice && statusResp.ssid) {
+              setSavedSsidOnDevice(statusResp.ssid);
+            }
+          }
+        }
+      } catch (stErr) {
+        console.warn('[Onboarding] Error querying device status for saved Wi-Fi:', stErr);
+      }
+
       // Transition to Wi-Fi Setup
       setCurrentStep('WIFI_SETUP');
       loadWifiNetworks(session);
@@ -414,8 +451,15 @@ export const DeviceOnboardingScreen: React.FC<DeviceOnboardingScreenProps> = ({
     setSelectedSsid(net.ssid);
     setPasswordValidationError('');
     setWifiPassword('');
+
+    // If network matches saved network on ESP32, reconnect without asking for password!
+    if (savedSsidOnDevice && net.ssid === savedSsidOnDevice) {
+      handleProvisionDeviceDirect(net.ssid, '', true);
+      return;
+    }
+
     if (net.security === 'OPEN') {
-      handleProvisionDeviceDirect(net.ssid, '');
+      handleProvisionDeviceDirect(net.ssid, '', false, true);
     } else {
       setPasswordModalVisible(true);
     }
@@ -434,8 +478,21 @@ export const DeviceOnboardingScreen: React.FC<DeviceOnboardingScreenProps> = ({
     handleProvisionDeviceDirect(selectedSsid, trimmed);
   };
 
+  // Forget saved Wi-Fi on device
+  const handleForgetSavedNetwork = async () => {
+    try {
+      if (!bleSession) return;
+      await DeviceProvisioningService.forgetWifi(bleSession);
+      setSavedSsidOnDevice('');
+      setIsDeviceWifiConnected(false);
+      Alert.alert('Network Forgotten', 'Saved Wi-Fi credentials have been removed from the device.');
+    } catch (err: any) {
+      Alert.alert('Error', err.message || 'Could not forget network.');
+    }
+  };
+
   // Provision device (Supports both BLE session and direct Wi-Fi)
-  const handleProvisionDeviceDirect = async (ssid: string, pass: string) => {
+  const handleProvisionDeviceDirect = async (ssid: string, pass: string, useSaved: boolean = false, isOpen: boolean = false) => {
     if (!ssid.trim()) {
       Alert.alert('Missing SSID', 'Please select a Wi-Fi network.');
       return;
@@ -448,7 +505,7 @@ export const DeviceOnboardingScreen: React.FC<DeviceOnboardingScreenProps> = ({
     try {
       // Step 1: Sending Wi-Fi configuration to device
       setProvisionStepNumber(1);
-      setProvisioningStatusText('Sending Wi-Fi configuration to device...');
+      setProvisioningStatusText(useSaved ? `Reconnecting to saved network "${ssid}"...` : 'Sending Wi-Fi configuration to device...');
       await new Promise((r) => setTimeout(r, 600));
 
       // Step 2: Connecting gadget to home router
@@ -462,6 +519,8 @@ export const DeviceOnboardingScreen: React.FC<DeviceOnboardingScreenProps> = ({
           password: pass,
           customDeviceName: `${selectedProduct?.name} (${customRoomName})`,
           room: customRoomName,
+          useSaved,
+          isOpen,
         },
         (step, details) => {
           if (step === 'CONNECTING_ROUTER') {
@@ -1023,6 +1082,26 @@ export const DeviceOnboardingScreen: React.FC<DeviceOnboardingScreenProps> = ({
                   Choose your home or facility 2.4GHz Wi-Fi network to connect your {selectedProduct?.name}.
                 </Text>
 
+                {/* Display Saved Network on Device if present */}
+                {Boolean(savedSsidOnDevice) && (
+                  <View style={{ marginBottom: spacing.md, padding: spacing.sm, backgroundColor: '#F0FDF4', borderRadius: borderRadius.md, borderWidth: 1, borderColor: '#BBF7D0' }}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <CheckCircle size={16} color="#15803D" />
+                        <Text style={{ fontSize: 13, fontWeight: '700', color: '#166534' }}>
+                          Saved on Device: {savedSsidOnDevice}
+                        </Text>
+                      </View>
+                      <TouchableOpacity onPress={handleForgetSavedNetwork} style={{ paddingHorizontal: 8, paddingVertical: 4 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>Forget Network</Text>
+                      </TouchableOpacity>
+                    </View>
+                    <Text style={{ fontSize: 11, color: '#15803D', marginTop: 2 }}>
+                      Tap this network below to reconnect instantly using your stored credentials.
+                    </Text>
+                  </View>
+                )}
+
                 {wifiNetworks.length === 0 ? (
                   <View style={[styles.errorBox, { marginTop: spacing.md }]}>
                     <Text style={styles.errorTitle}>No Networks Found</Text>
@@ -1057,6 +1136,13 @@ export const DeviceOnboardingScreen: React.FC<DeviceOnboardingScreenProps> = ({
                             {net.ssid}
                           </Text>
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                            {/* Saved badge if matches device NVS */}
+                            {Boolean(savedSsidOnDevice && net.ssid === savedSsidOnDevice) && (
+                              <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, borderWidth: 1, borderColor: '#86EFAC' }}>
+                                <Text style={{ fontSize: 10, fontWeight: '700', color: '#15803D' }}>SAVED</Text>
+                              </View>
+                            )}
+
                             {/* Signal Rating Pill */}
                             <View
                               style={[

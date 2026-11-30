@@ -101,6 +101,7 @@ export const DashboardScreen: React.FC = () => {
   const [showBatteryOptModal, setShowBatteryOptModal] = useState<boolean>(false);
   const [isPullRefreshing, setIsPullRefreshing] = useState<boolean>(false);
   const [isCloudConnected, setIsCloudConnected] = useState<boolean>(true);
+  const [isConnectionDetailsExpanded, setIsConnectionDetailsExpanded] = useState<boolean>(false);
 
   // Periodic Cloud Ingress reachability check
   useEffect(() => {
@@ -234,6 +235,9 @@ export const DashboardScreen: React.FC = () => {
 
   let safetyStatus:
     | 'SAFE'
+    | 'LIMITED_PROTECTION'
+    | 'SENSOR_FAULT'
+    | 'DATA_STALE'
     | 'MONITORING'
     | 'CHECKING'
     | 'INACTIVE_DETECTED'
@@ -242,6 +246,8 @@ export const DashboardScreen: React.FC = () => {
     | 'EMERGENCY'
     | 'OFFLINE'
     | 'NOT_RESPONDING' = 'SAFE';
+
+  let customExplanation: string | undefined;
 
   if (!isDeviceConnected && !isBleConnected) {
     safetyStatus = deviceNotResponding ? 'NOT_RESPONDING' : 'OFFLINE';
@@ -265,6 +271,18 @@ export const DashboardScreen: React.FC = () => {
     telemetry?.state === 'STILL_MONITORING'
   ) {
     safetyStatus = 'MONITORING';
+  } else if (isDeviceConnected) {
+    // Check if sensors are degraded or stale before showing All Clear
+    if (deviceHealth?.radarStatus === 'FAULT') {
+      safetyStatus = 'SENSOR_FAULT';
+      customExplanation = 'Radar hardware fault reported. Emergency fall detection cannot verify presence.';
+    } else if (deviceHealth?.radarStatus === 'OK' && deviceHealth?.micStatus === 'FAULT') {
+      safetyStatus = 'LIMITED_PROTECTION';
+      customExplanation = 'Radar fall detection is active. Microphone is degraded; voice help calls are unavailable.';
+    } else if (!hasFreshTelemetry && !isBleConnected) {
+      safetyStatus = 'DATA_STALE';
+      customExplanation = 'Sensor telemetry is stale (>30s). Re-syncing connection with gadget...';
+    }
   }
 
   const currentDisplayName =
@@ -277,135 +295,155 @@ export const DashboardScreen: React.FC = () => {
     <View style={[styles.screen, { paddingTop: Math.max(insets.top, 12) }]}>
       {/* Custom Safe-Area Header */}
       <View style={styles.customHeader}>
-        {/* Device Switcher */}
-        <TouchableOpacity
-          style={styles.devicePickerBtn}
-          onPress={() => setShowDeviceDropdown(true)}
-          onLongPress={() => navigation.navigate('DebugLogs')}
-          activeOpacity={0.7}
-          accessibilityRole="button"
-          accessibilityLabel={`Switch device, currently selected ${currentDisplayName}. Long press for debug logs.`}
-        >
-          <View style={styles.devicePickerLeft}>
-            <View style={styles.deviceNameRow}>
-              <Text style={styles.deviceNameText} numberOfLines={1}>
-                {currentDisplayName}
-              </Text>
-              <ChevronDown size={18} color={colors.textSecondary} style={{ marginLeft: 4 }} />
-            </View>
-            <View style={styles.deviceSubRow}>
-              <Text style={styles.roomBadgeText}>{currentRoom}</Text>
-              {isSharedViewer && (
-                <View style={styles.sharedRoleBadge}>
-                  <Users size={11} color="#1D4ED8" />
-                  <Text style={styles.sharedRoleBadgeText}>Caregiver</Text>
-                </View>
-              )}
-            </View>
-          </View>
-        </TouchableOpacity>
-
-        {/* Status Badges: Bluetooth and Wi-Fi */}
-        <View style={styles.statusBadgesContainer}>
-          {connectionManagerState === 'RECONNECTING' ? (
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() => ConnectionManager.retry()}
-              accessibilityRole="button"
-              accessibilityLabel="Reconnecting Bluetooth, tap to retry"
-            >
-              <Pill
-                tone="warning"
-                icon={<ActivityIndicator size="small" color={colors.warningText} style={{ transform: [{ scale: 0.6 }] }} />}
-                label="Bluetooth: Reconnecting..."
-                size="sm"
-              />
-            </TouchableOpacity>
-          ) : connectionManagerState === 'FAILED' ? (
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() => ConnectionManager.retry()}
-              accessibilityRole="button"
-              accessibilityLabel="Bluetooth connection failed, tap to retry"
-            >
-              <Pill
-                tone="offline"
-                icon={<RefreshCw size={12} color={colors.offlineText} />}
-                label="Bluetooth: Failed (Retry)"
-                size="sm"
-              />
-            </TouchableOpacity>
-          ) : connectionManagerState === 'BLUETOOTH_OFF' ? (
-            <Pill
-              tone="offline"
-              icon={<BluetoothOff size={12} color={colors.offlineText} />}
-              label="Bluetooth: Off"
-              size="sm"
-            />
-          ) : (
-            <Pill
-              tone={isBleConnected ? 'safe' : 'offline'}
-              icon={<Bluetooth size={12} color={isBleConnected ? colors.safeText : colors.offlineText} />}
-              label={isBleConnected ? 'Bluetooth: Connected' : 'Bluetooth: Disconnected'}
-              size="sm"
-            />
-          )}
+        {/* Device Switcher Header Row */}
+        <View style={styles.headerTopRow}>
           <TouchableOpacity
-            activeOpacity={isWifiConnected ? 1 : 0.7}
-            onPress={() => {
-              if (!isWifiConnected) {
-                navigation.navigate('Devices');
-              }
-            }}
-            accessibilityRole={isWifiConnected ? 'text' : 'button'}
-            accessibilityLabel={isWifiConnected ? 'Wi-Fi Connected' : 'Wi-Fi Not connected, tap to set up'}
+            style={styles.devicePickerBtn}
+            onPress={() => setShowDeviceDropdown(true)}
+            onLongPress={() => navigation.navigate('DebugLogs')}
+            activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel={`Switch device, currently selected ${currentDisplayName}. Long press for debug logs.`}
           >
-            <Pill
-              tone={isWifiConnected ? 'safe' : 'warning'}
-              icon={
-                isWifiConnected ? (
-                  <Wifi size={12} color={colors.safeText} />
-                ) : (
-                  <WifiOff size={12} color={colors.warningText} />
-                )
-              }
-              label={
-                isWifiConnected
-                  ? `Wi-Fi: Connected${activeSsid ? ` (${activeSsid})` : ''}`
-                  : 'Wi-Fi: Not connected'
-              }
-              size="sm"
-            />
+            <View style={styles.devicePickerLeft}>
+              <View style={styles.deviceNameRow}>
+                <Text style={styles.deviceNameText} numberOfLines={1}>
+                  {currentDisplayName}
+                </Text>
+                <ChevronDown size={18} color={colors.textSecondary} style={{ marginLeft: 4 }} />
+              </View>
+              <View style={styles.deviceSubRow}>
+                <Text style={styles.roomBadgeText}>{currentRoom}</Text>
+                {isSharedViewer && (
+                  <View style={styles.sharedRoleBadge}>
+                    <Users size={11} color="#1D4ED8" />
+                    <Text style={styles.sharedRoleBadgeText}>Caregiver</Text>
+                  </View>
+                )}
+              </View>
+            </View>
           </TouchableOpacity>
 
-          {/* Cloud Status Pill */}
+          {/* Quick status pill for top row */}
           <Pill
-            tone={isCloudConnected ? 'safe' : 'warning'}
-            icon={
-              isCloudConnected ? (
-                <Cloud size={12} color={colors.safeText} />
-              ) : (
-                <CloudOff size={12} color={colors.warningText} />
-              )
-            }
-            label={isCloudConnected ? 'Cloud: Active' : 'Cloud: Offline'}
+            tone={isDeviceConnected ? 'safe' : 'offline'}
+            label={isDeviceConnected ? 'ONLINE' : 'OFFLINE'}
             size="sm"
           />
+        </View>
 
-          {/* Sensors Status Pill */}
-          <TouchableOpacity
-            activeOpacity={0.7}
-            onPress={() => navigation.navigate('HardwareDiagnostics')}
-            accessibilityRole="button"
-            accessibilityLabel={`Hardware sensors status: ${sensorLabel}. Tap to open diagnostics.`}
-          >
+        {/* 2-Column Responsive Status Indicators: Bluetooth, Wi-Fi, Cloud, Radar */}
+        <View style={styles.twoColumnGrid}>
+          {/* Col 1: Bluetooth */}
+          <View style={styles.gridItem}>
+            {connectionManagerState === 'RECONNECTING' ? (
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={() => ConnectionManager.retry()}
+                accessibilityRole="button"
+                accessibilityLabel="Reconnecting Bluetooth, tap to retry"
+              >
+                <Pill
+                  tone="warning"
+                  icon={<ActivityIndicator size="small" color={colors.warningText} style={{ transform: [{ scale: 0.6 }] }} />}
+                  label="Bluetooth: Reconnecting..."
+                  size="sm"
+                />
+              </TouchableOpacity>
+            ) : connectionManagerState === 'FAILED' ? (
+              <TouchableOpacity
+                activeOpacity={0.7}
+                onPress={() => ConnectionManager.retry()}
+                accessibilityRole="button"
+                accessibilityLabel="Bluetooth connection failed, tap to retry"
+              >
+                <Pill
+                  tone="offline"
+                  icon={<RefreshCw size={12} color={colors.offlineText} />}
+                  label="Bluetooth: Failed (Retry)"
+                  size="sm"
+                />
+              </TouchableOpacity>
+            ) : connectionManagerState === 'BLUETOOTH_OFF' ? (
+              <Pill
+                tone="offline"
+                icon={<BluetoothOff size={12} color={colors.offlineText} />}
+                label="Bluetooth: Off"
+                size="sm"
+              />
+            ) : (
+              <Pill
+                tone={isBleConnected ? 'safe' : 'offline'}
+                icon={<Bluetooth size={12} color={isBleConnected ? colors.safeText : colors.offlineText} />}
+                label={isBleConnected ? 'Bluetooth: Connected' : 'Bluetooth: Disconnected'}
+                size="sm"
+              />
+            )}
+          </View>
+
+          {/* Col 2: Wi-Fi */}
+          <View style={styles.gridItem}>
+            <TouchableOpacity
+              activeOpacity={isWifiConnected ? 1 : 0.7}
+              onPress={() => {
+                if (!isWifiConnected) {
+                  navigation.navigate('Devices');
+                }
+              }}
+              accessibilityRole={isWifiConnected ? 'text' : 'button'}
+              accessibilityLabel={isWifiConnected ? 'Wi-Fi Connected' : 'Wi-Fi Not connected, tap to set up'}
+            >
+              <Pill
+                tone={isWifiConnected ? 'safe' : 'warning'}
+                icon={
+                  isWifiConnected ? (
+                    <Wifi size={12} color={colors.safeText} />
+                  ) : (
+                    <WifiOff size={12} color={colors.warningText} />
+                  )
+                }
+                label={
+                  isWifiConnected
+                    ? `Wi-Fi: Connected${activeSsid ? ` (${activeSsid.length > 10 ? `${activeSsid.slice(0, 9)}…` : activeSsid})` : ''}`
+                    : 'Wi-Fi: Not connected'
+                }
+                size="sm"
+              />
+            </TouchableOpacity>
+          </View>
+
+          {/* Col 3: Cloud */}
+          <View style={styles.gridItem}>
             <Pill
-              tone={sensorTone}
-              icon={<Cpu size={12} color={toneColors(sensorTone).icon} />}
-              label={sensorLabel}
+              tone={isCloudConnected ? 'safe' : 'warning'}
+              icon={
+                isCloudConnected ? (
+                  <Cloud size={12} color={colors.safeText} />
+                ) : (
+                  <CloudOff size={12} color={colors.warningText} />
+                )
+              }
+              label={isCloudConnected ? 'Cloud: Active' : 'Cloud: Offline'}
               size="sm"
             />
-          </TouchableOpacity>
+          </View>
+
+          {/* Col 4: Radar & Sensors */}
+          <View style={styles.gridItem}>
+            <TouchableOpacity
+              activeOpacity={0.7}
+              onPress={() => navigation.navigate('HardwareDiagnostics')}
+              accessibilityRole="button"
+              accessibilityLabel={`Hardware sensors status: ${sensorLabel}. Tap to open diagnostics.`}
+            >
+              <Pill
+                tone={sensorTone}
+                icon={<Cpu size={12} color={toneColors(sensorTone).icon} />}
+                label={sensorLabel}
+                size="sm"
+              />
+            </TouchableOpacity>
+          </View>
         </View>
       </View>
 
@@ -531,7 +569,7 @@ export const DashboardScreen: React.FC = () => {
             )}
 
             {/* Big Status Hero */}
-            <SafetyStatusCard status={safetyStatus} />
+            <SafetyStatusCard status={safetyStatus} customExplanation={customExplanation} />
 
             {/* 3 Metric Chips: Battery, Signal, Last seen (Real data, never fake defaults) */}
             <DeviceHealthBar
@@ -541,6 +579,62 @@ export const DashboardScreen: React.FC = () => {
               isOnline={isDeviceConnected}
               health={deviceHealth}
             />
+
+            {/* Expandable Connection Details Section */}
+            <TouchableOpacity
+              style={styles.expandableConnHeader}
+              onPress={() => setIsConnectionDetailsExpanded((prev) => !prev)}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Toggle connection details"
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Activity size={14} color={colors.textSecondary} />
+                <Text style={styles.expandableConnTitle}>Detailed Connection Telemetry</Text>
+              </View>
+              <ChevronDown
+                size={16}
+                color={colors.textSecondary}
+                style={{ transform: [{ rotate: isConnectionDetailsExpanded ? '180deg' : '0deg' }] }}
+              />
+            </TouchableOpacity>
+
+            {isConnectionDetailsExpanded && (
+              <Card style={styles.expandedConnCard}>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>BLE Device ID:</Text>
+                  <Text style={styles.connDetailValue}>{connectedDevice?.id || activeDevice?.deviceId || 'WSG-000001'}</Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Wi-Fi SSID:</Text>
+                  <Text style={styles.connDetailValue} numberOfLines={1} ellipsizeMode="tail">
+                    {activeSsid || 'None'}
+                  </Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>IP Address:</Text>
+                  <Text style={styles.connDetailValue}>{connectedDevice?.ipAddress || activeDevice?.ipAddress || 'Not Assigned'}</Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Radar Status:</Text>
+                  <Text style={[styles.connDetailValue, { color: deviceHealth?.radarStatus === 'OK' ? colors.safe : colors.warning }]}>
+                    {deviceHealth?.radarStatus || (isBleConnected ? 'OK' : 'Unknown')}
+                  </Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Microphone:</Text>
+                  <Text style={[styles.connDetailValue, { color: deviceHealth?.micStatus === 'OK' ? colors.safe : '#94A3B8' }]}>
+                    {deviceHealth?.micStatus === 'OK' ? 'Active' : 'Disabled (Hardware Fault)'}
+                  </Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Cloud Backend:</Text>
+                  <Text style={[styles.connDetailValue, { color: isCloudConnected ? colors.safe : colors.warning }]}>
+                    {isCloudConnected ? 'Supabase Ingress Active' : 'Unreachable'}
+                  </Text>
+                </View>
+              </Card>
+            )}
 
             {/* 3D Bathroom Setup & Radar Optimization Card */}
             <TouchableOpacity
@@ -887,20 +981,77 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
   },
   customHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
     paddingHorizontal: spacing.md,
     paddingBottom: spacing.sm,
     backgroundColor: colors.surface,
     borderBottomWidth: 1,
     borderBottomColor: colors.border,
   },
+  headerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
   statusBadgesContainer: {
     alignItems: 'flex-end',
     justifyContent: 'center',
     gap: 4,
     marginLeft: spacing.sm,
+  },
+  twoColumnGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: spacing.xs,
+    justifyContent: 'space-between',
+  },
+  gridItem: {
+    flexBasis: '48%',
+    flexGrow: 1,
+  },
+  expandableConnHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: borderRadius.md,
+    marginTop: spacing.xs,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  expandableConnTitle: {
+    ...typography.caption,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  expandedConnCard: {
+    marginTop: 4,
+    padding: spacing.sm,
+    backgroundColor: colors.surface,
+    borderRadius: borderRadius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  connDetailRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 3,
+  },
+  connDetailLabel: {
+    ...typography.caption,
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontWeight: '500',
+  },
+  connDetailValue: {
+    ...typography.caption,
+    fontSize: 12,
+    color: colors.textPrimary,
+    fontWeight: '600',
+    maxWidth: '65%',
   },
   devicePickerBtn: {
     flex: 1,

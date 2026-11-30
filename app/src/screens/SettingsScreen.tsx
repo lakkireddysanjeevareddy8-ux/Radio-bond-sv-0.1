@@ -38,6 +38,7 @@ import { useEmergencyContactStore } from '../store/useEmergencyContactStore';
 import { EmergencyContactService } from '../services/EmergencyContactService';
 import { sentryService } from '../services/sentryService';
 import { BatteryOptimizationService } from '../services/BatteryOptimizationService';
+import { BiometricAuthService } from '../services/BiometricAuthService';
 import { APP_VERSION_STRING, APP_DETAILS } from '../utils/version';
 import {
   Pencil,
@@ -230,6 +231,27 @@ export const SettingsScreen: React.FC = () => {
     setActiveEmergency(null);
   };
 
+  // Auto-relock settings when leaving the screen or on session expiration
+  useEffect(() => {
+    const unsubLock = BiometricAuthService.addLockListener((isLocked) => {
+      if (isLocked) {
+        setIsEditing(false);
+        setShowKeywordInput(false);
+        setNewKeyword('');
+      }
+    });
+
+    const unsubscribeBlur = navigation.addListener('blur', () => {
+      BiometricAuthService.lockSettings();
+      setIsEditing(false);
+    });
+
+    return () => {
+      unsubLock();
+      unsubscribeBlur();
+    };
+  }, [navigation]);
+
   // Sync draftConfig when deviceConfig changes outside of editing
   useEffect(() => {
     if (!isEditing && deviceConfig) {
@@ -262,7 +284,7 @@ export const SettingsScreen: React.FC = () => {
     setDraftConfig((prev) => (prev ? { ...prev, ...partial } : prev));
   };
 
-  const handleStartEdit = () => {
+  const handleStartEdit = async () => {
     if (isSharedViewer) {
       Alert.alert(
         'Caregiver View Only',
@@ -270,6 +292,33 @@ export const SettingsScreen: React.FC = () => {
       );
       return;
     }
+
+    // Native Biometric / Device PIN Authentication Check
+    const authResult = await BiometricAuthService.authenticateToEditSettings();
+    if (!authResult.success) {
+      if (authResult.error === 'NOT_ENROLLED') {
+        Alert.alert(
+          'Device Passcode Required',
+          'To protect life-safety settings, please set up a screen lock (PIN, Pattern, Fingerprint, or Face Unlock) in your device settings.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            {
+              text: 'Open Settings',
+              onPress: () => BiometricAuthService.openSecuritySettings(),
+            },
+          ]
+        );
+      } else if (authResult.error === 'NO_HARDWARE') {
+        Alert.alert(
+          'Security Authentication Unavailable',
+          'No biometric or device authentication hardware detected on this mobile device.'
+        );
+      } else if (authResult.error !== 'AUTH_CANCELLED' && authResult.error !== 'user_cancel') {
+        Alert.alert('Authentication Failed', 'Authentication could not be completed.');
+      }
+      return;
+    }
+
     if (deviceConfig) {
       setDraftConfig({ ...deviceConfig });
     }
@@ -281,6 +330,7 @@ export const SettingsScreen: React.FC = () => {
     if (deviceConfig) {
       setDraftConfig({ ...deviceConfig });
     }
+    BiometricAuthService.lockSettings();
     setIsEditing(false);
     setShowKeywordInput(false);
     setNewKeyword('');
@@ -292,6 +342,7 @@ export const SettingsScreen: React.FC = () => {
     if (draftConfig.quietHours && draftConfig.deviceId) {
       QuietHoursService.saveQuietHours(draftConfig.deviceId, draftConfig.quietHours);
     }
+    BiometricAuthService.lockSettings();
     setIsEditing(false);
     setShowKeywordInput(false);
     setNewKeyword('');
@@ -428,9 +479,16 @@ export const SettingsScreen: React.FC = () => {
         {/* 1. Account Section */}
         <SectionHeader title="Account" />
         <View style={styles.card}>
-          <View style={styles.settingRow}>
-            <Text style={styles.settingLabel}>Logged In As</Text>
-            <Text style={styles.settingValue}>{user?.email || 'Authenticated User'}</Text>
+          <View style={[styles.settingRow, { alignItems: 'center' }]}>
+            <Text style={[styles.settingLabel, { flexShrink: 0, marginRight: spacing.sm }]}>Logged In As</Text>
+            <Text
+              style={[styles.settingValue, { flex: 1, textAlign: 'right' }]}
+              numberOfLines={1}
+              ellipsizeMode="middle"
+              accessibilityLabel={`Logged in as ${user?.email || 'Authenticated User'}`}
+            >
+              {user?.email || 'Authenticated User'}
+            </Text>
           </View>
           <TouchableOpacity
             style={styles.signOutBtn}
