@@ -38,12 +38,23 @@ interface AppState {
   setIsOnline: (isOnline: boolean) => void;
   deviceNotResponding: boolean;
   setDeviceNotResponding: (notResponding: boolean) => void;
-  bluetoothStatus: 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING' | 'RECONNECTING' | 'FAILED' | 'BLUETOOTH_OFF';
-  setBluetoothStatus: (status: 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING' | 'RECONNECTING' | 'FAILED' | 'BLUETOOTH_OFF') => void;
+  bluetoothStatus: 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING' | 'RECONNECTING' | 'FAILED' | 'BLUETOOTH_OFF' | 'CHECKING';
+  setBluetoothStatus: (status: 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING' | 'RECONNECTING' | 'FAILED' | 'BLUETOOTH_OFF' | 'CHECKING') => void;
   wifiStatus: 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING' | 'FAILED';
   setWifiStatus: (status: 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING' | 'FAILED') => void;
+  supabaseStatus: 'CONNECTED' | 'DISCONNECTED' | 'CHECKING';
+  setSupabaseStatus: (status: 'CONNECTED' | 'DISCONNECTED' | 'CHECKING') => void;
+  esp32CloudStatus: 'CONNECTED' | 'DISCONNECTED';
+  setEsp32CloudStatus: (status: 'CONNECTED' | 'DISCONNECTED') => void;
   cloudStatus: 'CONNECTED' | 'DISCONNECTED';
   setCloudStatus: (status: 'CONNECTED' | 'DISCONNECTED') => void;
+  radarStatus: 'OK' | 'DEGRADED' | 'FAULT';
+  setRadarStatus: (status: 'OK' | 'DEGRADED' | 'FAULT') => void;
+  micStatus: 'OK' | 'FAULT';
+  setMicStatus: (status: 'OK' | 'FAULT') => void;
+  voiceInferenceStatus: 'DISABLED' | 'ACTIVE' | 'NOT_SUPPORTED';
+  setVoiceInferenceStatus: (status: 'DISABLED' | 'ACTIVE' | 'NOT_SUPPORTED') => void;
+  refreshCloudConnectivity: () => Promise<boolean>;
   fakeWifiConnected: boolean;
   setFakeWifiConnected: (fake: boolean) => void;
 
@@ -248,8 +259,39 @@ export const useAppStore = create<AppState>((set, get) => ({
   setBluetoothStatus: (bluetoothStatus) => set({ bluetoothStatus }),
   wifiStatus: 'DISCONNECTED',
   setWifiStatus: (wifiStatus) => set({ wifiStatus }),
+  supabaseStatus: 'DISCONNECTED',
+  setSupabaseStatus: (supabaseStatus) => set({
+    supabaseStatus,
+    cloudStatus: supabaseStatus === 'CONNECTED' ? 'CONNECTED' : 'DISCONNECTED',
+  }),
+  esp32CloudStatus: 'DISCONNECTED',
+  setEsp32CloudStatus: (esp32CloudStatus) => set({ esp32CloudStatus }),
   cloudStatus: 'DISCONNECTED',
   setCloudStatus: (cloudStatus) => set({ cloudStatus }),
+  radarStatus: 'OK',
+  setRadarStatus: (radarStatus) => set({ radarStatus }),
+  micStatus: 'FAULT',
+  setMicStatus: (micStatus) => set({ micStatus }),
+  voiceInferenceStatus: 'DISABLED',
+  setVoiceInferenceStatus: (voiceInferenceStatus) => set({ voiceInferenceStatus }),
+  refreshCloudConnectivity: async () => {
+    try {
+      const { DeviceProvisioningService } = require('../services/deviceProvisioningService');
+      const isOk = await DeviceProvisioningService.checkCloudConnectivity(3500);
+      const newStatus = isOk ? 'CONNECTED' : 'DISCONNECTED';
+      set({
+        supabaseStatus: newStatus,
+        cloudStatus: newStatus,
+      });
+      return isOk;
+    } catch {
+      set({
+        supabaseStatus: 'DISCONNECTED',
+        cloudStatus: 'DISCONNECTED',
+      });
+      return false;
+    }
+  },
   fakeWifiConnected: false,
   setFakeWifiConnected: (fakeWifiConnected) => {
     // Only permit fake Wi-Fi in DEMO_SIMULATOR mode

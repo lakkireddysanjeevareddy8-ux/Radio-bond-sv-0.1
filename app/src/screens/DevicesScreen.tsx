@@ -58,6 +58,11 @@ import {
   ExternalLink,
   Plus,
   Sparkles,
+  Cloud,
+  CloudOff,
+  Mic,
+  MicOff,
+  ChevronRight,
 } from 'lucide-react-native';
 import { useNavigation } from '@react-navigation/native';
 
@@ -102,6 +107,13 @@ export const DevicesScreen: React.FC = () => {
     bluetoothStatus,
     wifiStatus,
     cloudStatus,
+    supabaseStatus,
+    esp32CloudStatus,
+    radarStatus,
+    micStatus,
+    voiceInferenceStatus,
+    deviceHealth,
+    refreshCloudConnectivity,
     fakeWifiConnected,
     setFakeWifiConnected,
   } = useAppStore();
@@ -109,6 +121,16 @@ export const DevicesScreen: React.FC = () => {
   const effectiveWifiStatus = DeviceProvisioningService.getEffectiveWifiStatus(wifiStatus);
 
   const { devices, activeDeviceId, setActiveDeviceId } = useDeviceStore();
+  const activeDevice = devices.find((d) => d.deviceId === activeDeviceId);
+
+  // Sync cloud connectivity from shared source of truth
+  useEffect(() => {
+    refreshCloudConnectivity().catch(() => {});
+    const interval = setInterval(() => {
+      refreshCloudConnectivity().catch(() => {});
+    }, 30000);
+    return () => clearInterval(interval);
+  }, [refreshCloudConnectivity]);
   const {
     status: connStatus,
     connectedDevice: connConnectedDevice,
@@ -141,6 +163,22 @@ export const DevicesScreen: React.FC = () => {
   // User Requested Flows: Bluetooth Off Modal & Add Device Search Screen
   const [showBluetoothOffScreen, setShowBluetoothOffScreen] = useState(false);
   const [showAddDeviceSearchScreen, setShowAddDeviceSearchScreen] = useState(false);
+
+  const rawSsid = connConnectedDevice?.ssid || activeDevice?.ssid || deviceHealth?.ssid;
+  const activeSsid = (rawSsid && rawSsid !== 'Wi-Fi Network') ? rawSsid : undefined;
+  const logicalDeviceId = connConnectedDevice?.logicalDeviceId || activeDevice?.logicalDeviceId || deviceConfig?.deviceId || 'WSG-000001';
+  const bleMacAddress = connConnectedDevice?.macAddress || activeDevice?.macAddress || (connConnectedDevice?.connectionType === 'BLE' ? connConnectedDevice?.id : undefined);
+  const assignedIp = connConnectedDevice?.ipAddress || activeDevice?.ipAddress || deviceHealth?.ipAddress;
+  const activeFw = telemetry?.firmwareVersion || connConnectedDevice?.firmwareVersion || activeDevice?.firmwareVersion || deviceHealth?.fw;
+  const activeUptime = telemetry?.uptime !== undefined ? `${telemetry.uptime}s` : (deviceHealth?.uptime !== undefined ? `${deviceHealth.uptime}s` : undefined);
+  const isChecking = connectionManagerState === 'CHECKING' || connStatus === 'checking';
+  const isTelemetryStale = !telemetry?.timestamp || (Date.now() - new Date(telemetry.timestamp).getTime() > 10000);
+  const isBleConnected = ((connConnectedDevice?.connectionType === 'BLE' && connStatus === 'connected') || bluetoothStatus === 'CONNECTED') && connectionManagerState === 'CONNECTED';
+  // Wi-Fi is genuinely connected ONLY if verified over BLE or fresh telemetry received
+  const isWifiConnected = (isBleConnected || !isTelemetryStale) && effectiveWifiStatus === 'CONNECTED';
+  const isCloudActive = cloudStatus === 'CONNECTED';
+  const isDeviceOnline = isBleConnected || (isWifiConnected && isOnline && !isTelemetryStale);
+  const otherDevices = devices.filter((d) => d.deviceId !== (activeDeviceId || connConnectedDevice?.id));
   const [fakeBtOffDev, setFakeBtOffDev] = useState(BluetoothService.isFakeBluetoothOff());
   const [isPullRefreshing, setIsPullRefreshing] = useState(false);
 
@@ -825,110 +863,299 @@ export const DevicesScreen: React.FC = () => {
       }
     >
       {/* ========================================================================= */}
-      {/* SCREENSHOT 3: "My devices" Primary View */}
+      {/* COMPACT PROFESSIONAL DEVICES DASHBOARD */}
       {/* ========================================================================= */}
       <View style={styles.myDevicesSection}>
+        {/* Header Row: Title + Device Count Badge + "+ Add Device" Button */}
         <View style={styles.myDevicesHeaderRow}>
-          <Text style={styles.myDevicesMainTitle}>My devices</Text>
-          
-          {/* Quick simulation testers (strictly dev-only, only in DEMO_SIMULATOR mode) */}
-          {Boolean(typeof __DEV__ !== 'undefined' && __DEV__ && hardwareMode === 'DEMO_SIMULATOR') && (
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <TouchableOpacity
-                style={[
-                  styles.testBtToggleBtn,
-                  fakeBtOffDev && styles.testBtToggleBtnActive,
-                ]}
-                onPress={() => {
-                  const nextVal = !BluetoothService.isFakeBluetoothOff();
-                  BluetoothService.setFakeBluetoothOff(nextVal);
-                  setFakeBtOffDev(nextVal);
-                }}
-                activeOpacity={0.8}
-              >
-                <BluetoothOff size={13} color={fakeBtOffDev ? '#DC2626' : '#64748B'} />
-                <Text style={[styles.testBtToggleText, fakeBtOffDev && { color: '#DC2626' }]}>
-                  {fakeBtOffDev ? 'BT Off Sim' : 'Sim BT Off'}
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.testBtToggleBtn,
-                  fakeWifiConnected && styles.testBtToggleBtnActive,
-                  { marginLeft: 6 },
-                ]}
-                onPress={() => setFakeWifiConnected(!fakeWifiConnected)}
-                activeOpacity={0.8}
-              >
-                <Wifi size={13} color={fakeWifiConnected ? '#059669' : '#64748B'} />
-                <Text style={[styles.testBtToggleText, fakeWifiConnected && { color: '#059669' }]}>
-                  {fakeWifiConnected ? 'Wi-Fi Sim' : 'Sim Wi-Fi'}
-                </Text>
-              </TouchableOpacity>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Text style={styles.myDevicesMainTitle}>Devices &amp; Hardware</Text>
+            <View style={styles.deviceCountBadge}>
+              <Text style={styles.deviceCountBadgeText}>{devices.length || 1}</Text>
             </View>
-          )}
+          </View>
+          
+          <TouchableOpacity
+            style={styles.addDeviceCompactBtn}
+            onPress={handleAddDevicePress}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel="Add or scan for a new device"
+          >
+            <Plus size={15} color="#FFFFFF" strokeWidth={2.5} />
+            <Text style={styles.addDeviceCompactBtnText}>Add Device</Text>
+          </TouchableOpacity>
         </View>
 
-        {/* Device Card (Screenshot 3 style) */}
-        <TouchableOpacity
-          style={styles.deviceHeroCard}
-          onPress={() => navigation.navigate('Settings')}
-          activeOpacity={0.85}
-        >
-          <View style={styles.deviceHeroThumbWrap}>
-            <Image
-              source={require('../../assets/wsg01_product.jpg')}
-              style={styles.deviceHeroImage}
-              resizeMode="contain"
-            />
+        {/* Stale Data Warning Banner */}
+        {isTelemetryStale && isDeviceOnline && (
+          <View style={styles.staleBanner}>
+            <AlertTriangle size={15} color="#B45309" />
+            <Text style={styles.staleBannerText} numberOfLines={1}>
+              Monitoring data stale (&gt;30s). Sensor readings paused until new heartbeat.
+            </Text>
           </View>
-          <View style={styles.deviceHeroInfo}>
-            <Text style={styles.deviceHeroTitle}>
-              {connConnectedDevice?.name || deviceConfig?.deviceName || 'SafeGuard WSG-01'}
-            </Text>
-            <Text style={[styles.deviceHeroSubtitle, { color: connStatus === 'connected' ? colors.safe : colors.textSecondary }]}>
-              {connStatus === 'connected' ? 'Connected' : connStatus === 'connecting' ? 'Connecting...' : 'Disconnected'}
-            </Text>
-            <View style={styles.deviceHeroSetupRow}>
-              <Text style={styles.deviceHeroSetupText}>→] Set up</Text>
+        )}
+
+        {/* ================= PRIMARY ACTIVE DEVICE CARD ================= */}
+        <View style={styles.activeDeviceCard}>
+          {/* Card Top: Device Identity & Status */}
+          <View style={styles.activeDeviceCardHeader}>
+            <View style={styles.activeDeviceIconBox}>
+              {isCurrentDeviceEarbuds ? (
+                <Headphones size={24} color={colors.primary} />
+              ) : (
+                <Cpu size={24} color={colors.primary} />
+              )}
+            </View>
+            <View style={{ flex: 1, marginLeft: 10 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={styles.activeDeviceName} numberOfLines={1} ellipsizeMode="tail">
+                  {connConnectedDevice?.name || deviceConfig?.deviceName || activeDevice?.name || 'Washroom Safety Guardian'}
+                </Text>
+                <View style={[
+                  styles.onlineBadge,
+                  { backgroundColor: isDeviceOnline ? '#ECFDF5' : '#F1F5F9' }
+                ]}>
+                  <View style={[
+                    styles.onlineDot,
+                    { backgroundColor: isDeviceOnline ? colors.safe : colors.offline }
+                  ]} />
+                  <Text style={[
+                    styles.onlineBadgeText,
+                    { color: isDeviceOnline ? '#047857' : '#64748B' }
+                  ]}>
+                    {isDeviceOnline ? 'ONLINE' : 'OFFLINE'}
+                  </Text>
+                </View>
+              </View>
+
+              <Text style={styles.activeDeviceSub} numberOfLines={1} ellipsizeMode="tail">
+                {activeDevice?.room || 'Main Bathroom'} • ID: {logicalDeviceId} {bleMacAddress ? `• MAC: ${bleMacAddress}` : ''}
+              </Text>
             </View>
           </View>
-        </TouchableOpacity>
 
-        {/* "+ Add a new device" Card (Screenshot 3 style) */}
-        <TouchableOpacity
-          style={styles.addNewDeviceHeroCard}
-          onPress={handleAddDevicePress}
-          activeOpacity={0.85}
-        >
-          <View style={styles.addNewDevicePlusIconBox}>
-            <Plus size={28} color="#0F172A" strokeWidth={2.4} />
+          {/* Section Divider */}
+          <View style={styles.cardDivider} />
+
+          {/* Section 1: Connectivity Status (2-Column Responsive Grid) */}
+          <Text style={styles.gridSectionHeader}>CONNECTIVITY</Text>
+          <View style={styles.twoColGrid}>
+            {/* Col 1: Bluetooth */}
+            <View style={styles.gridCard}>
+              <View style={styles.gridCardTop}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Bluetooth size={14} color={isBleConnected ? colors.primary : isChecking ? colors.warning : colors.textSecondary} />
+                  <Text style={styles.gridCardTitle}>Bluetooth</Text>
+                </View>
+                <View style={[styles.statusPill, { backgroundColor: isBleConnected ? '#EFF6FF' : isChecking ? '#FEF9C3' : '#F1F5F9' }]}>
+                  <View style={[styles.statusDot, { backgroundColor: isBleConnected ? colors.primary : isChecking ? colors.warning : colors.offline }]} />
+                  <Text style={[styles.statusPillText, { color: isBleConnected ? colors.primary : isChecking ? colors.warningText : colors.textSecondary }]}>
+                    {isBleConnected ? 'Connected' : isChecking ? 'Verifying' : (connectionManagerState === 'RECONNECTING' ? 'Reconnecting' : 'Disconnected')}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.gridCardDetail} numberOfLines={1} ellipsizeMode="middle">
+                {isBleConnected ? (bleMacAddress ? `GATT • ${bleMacAddress}` : 'GATT Link Active') : isChecking ? 'Checking link health' : 'Link Offline'}
+              </Text>
+            </View>
+
+            {/* Col 2: Wi-Fi */}
+            <View style={styles.gridCard}>
+              <View style={styles.gridCardTop}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Wifi size={14} color={isWifiConnected ? '#059669' : colors.textSecondary} />
+                  <Text style={styles.gridCardTitle}>Wi-Fi</Text>
+                </View>
+                <View style={[styles.statusPill, { backgroundColor: isWifiConnected ? '#ECFDF5' : '#F1F5F9' }]}>
+                  <View style={[styles.statusDot, { backgroundColor: isWifiConnected ? '#059669' : colors.offline }]} />
+                  <Text style={[styles.statusPillText, { color: isWifiConnected ? '#059669' : colors.textSecondary }]}>
+                    {isWifiConnected ? 'Connected' : isChecking ? 'Checking' : 'Disconnected'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.gridCardDetail} numberOfLines={1} ellipsizeMode="tail">
+                {isWifiConnected ? (activeSsid ? `${activeSsid} ${assignedIp ? `(${assignedIp})` : ''}` : assignedIp || 'Connected') : isChecking ? 'Verifying network' : 'Disconnected'}
+              </Text>
+            </View>
+
+            {/* Col 3: Cloud Backend */}
+            <View style={styles.gridCard}>
+              <View style={styles.gridCardTop}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Cloud size={14} color={isCloudActive ? '#0284C7' : colors.textSecondary} />
+                  <Text style={styles.gridCardTitle}>Cloud</Text>
+                </View>
+                <View style={[styles.statusPill, { backgroundColor: isCloudActive ? '#E0F2FE' : '#F1F5F9' }]}>
+                  <View style={[styles.statusDot, { backgroundColor: isCloudActive ? '#0284C7' : colors.offline }]} />
+                  <Text style={[styles.statusPillText, { color: isCloudActive ? '#0284C7' : colors.textSecondary }]}>
+                    {isCloudActive ? 'Active' : 'Offline'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.gridCardDetail} numberOfLines={1}>
+                {isCloudActive ? 'Supabase Ingress Active' : 'Unreachable'}
+              </Text>
+            </View>
+
+            {/* Col 4: Device Health Status */}
+            <View style={styles.gridCard}>
+              <View style={styles.gridCardTop}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Activity size={14} color={isDeviceOnline ? colors.safe : colors.textSecondary} />
+                  <Text style={styles.gridCardTitle}>Device Link</Text>
+                </View>
+                <View style={[styles.statusPill, { backgroundColor: isDeviceOnline ? '#ECFDF5' : '#F1F5F9' }]}>
+                  <View style={[styles.statusDot, { backgroundColor: isDeviceOnline ? colors.safe : colors.offline }]} />
+                  <Text style={[styles.statusPillText, { color: isDeviceOnline ? colors.safe : colors.textSecondary }]}>
+                    {isDeviceOnline ? 'Online' : 'Offline'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.gridCardDetail} numberOfLines={1}>
+                {isBleConnected ? 'Direct BLE Link' : (isWifiConnected ? 'Local WLAN Link' : 'No Active Link')}
+              </Text>
+            </View>
           </View>
-          <Text style={styles.addNewDeviceHeroText}>Add a new device</Text>
-        </TouchableOpacity>
-      </View>
 
-      {/* My Devices list from useDeviceStore */}
-      {devices.length > 0 && (
-        <View style={{ marginBottom: spacing.lg }}>
-          <Text style={{ ...typography.h3, color: colors.textPrimary, marginBottom: spacing.sm }}>
-            My Devices ({devices.length})
-          </Text>
-          {devices.map((dev) => {
-            const isSelected = activeDeviceId === dev.deviceId;
-            return (
+          {/* Section Divider */}
+          <View style={styles.cardDivider} />
+
+          {/* Section 2: Hardware Diagnostics (2-Column Responsive Grid) */}
+          <Text style={styles.gridSectionHeader}>HARDWARE DIAGNOSTICS</Text>
+          <View style={styles.twoColGrid}>
+            {/* Col 1: Radar Sensor */}
+            <View style={styles.gridCard}>
+              <View style={styles.gridCardTop}>
+                <Text style={styles.gridCardTitle}>Radar (LD2410C)</Text>
+                <View style={[styles.statusPill, { backgroundColor: (deviceHealth?.radarStatus || radarStatus) === 'OK' ? '#ECFDF5' : '#FEF2F2' }]}>
+                  <Text style={[styles.statusPillText, { color: (deviceHealth?.radarStatus || radarStatus) === 'OK' ? '#047857' : '#DC2626' }]}>
+                    {(deviceHealth?.radarStatus || radarStatus) === 'OK' ? 'OK' : 'FAULT'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.gridCardDetail} numberOfLines={1}>
+                {isTelemetryStale
+                  ? 'Data Stale'
+                  : telemetry?.presence
+                  ? `Present • ${telemetry.movement ? 'Moving' : `Still (${telemetry.stillnessSeconds || 0}s)`}`
+                  : 'Empty / Vacant'}
+              </Text>
+            </View>
+
+            {/* Col 2: Microphone Capture */}
+            <View style={styles.gridCard}>
+              <View style={styles.gridCardTop}>
+                <Text style={styles.gridCardTitle}>Microphone (INMP441)</Text>
+                <View style={[styles.statusPill, { backgroundColor: (deviceHealth?.micStatus || micStatus) === 'OK' ? '#ECFDF5' : '#FEF2F2' }]}>
+                  <Text style={[styles.statusPillText, { color: (deviceHealth?.micStatus || micStatus) === 'OK' ? '#047857' : '#DC2626' }]}>
+                    {(deviceHealth?.micStatus || micStatus) === 'OK' ? 'OK' : 'FAULT'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.gridCardDetail} numberOfLines={1}>
+                {(deviceHealth?.micStatus || micStatus) === 'OK' ? 'Audio Capture Active' : 'I2S Capture Fault'}
+              </Text>
+            </View>
+
+            {/* Col 3: Voice Recognition (Separate from Mic Health!) */}
+            <View style={styles.gridCard}>
+              <View style={styles.gridCardTop}>
+                <Text style={styles.gridCardTitle}>Voice Recognition</Text>
+                <View style={[styles.statusPill, { backgroundColor: '#F1F5F9' }]}>
+                  <Text style={[styles.statusPillText, { color: '#64748B' }]}>
+                    DISABLED
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.gridCardDetail} numberOfLines={1}>
+                Diagnostic Firmware Build
+              </Text>
+            </View>
+
+            {/* Col 4: System / Telemetry */}
+            <View style={styles.gridCard}>
+              <View style={styles.gridCardTop}>
+                <Text style={styles.gridCardTitle}>Firmware &amp; Heap</Text>
+                <View style={[styles.statusPill, { backgroundColor: '#F8FAFC' }]}>
+                  <Text style={[styles.statusPillText, { color: '#0F172A' }]}>
+                    {activeFw || '1.0.1'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.gridCardDetail} numberOfLines={1}>
+                {activeUptime ? `Uptime: ${activeUptime}` : 'Uptime: —'} {deviceHealth?.freeHeap ? `• ${Math.round(deviceHealth.freeHeap / 1024)}KB` : ''}
+              </Text>
+            </View>
+          </View>
+
+          {/* Section Divider */}
+          <View style={styles.cardDivider} />
+
+          {/* Action Buttons */}
+          <View style={styles.deviceActionsRow}>
+            <TouchableOpacity
+              style={[styles.deviceActionBtn, { backgroundColor: '#0284C7' }]}
+              onPress={() => navigation.navigate('BathroomDesigner', { deviceId: activeDeviceId })}
+              activeOpacity={0.8}
+              accessibilityRole="button"
+              accessibilityLabel="3D Bathroom Setup and radar coverage"
+            >
+              <Sparkles size={14} color="#FFFFFF" style={{ marginRight: 4 }} />
+              <Text style={styles.deviceActionBtnText}>3D Room</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.deviceActionBtn, { backgroundColor: colors.primary }]}
+              onPress={() => navigation.navigate('Settings')}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.deviceActionBtnText}>Configure</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.deviceActionBtn, styles.deviceActionBtnOutline]}
+              onPress={handleOpenRename}
+              activeOpacity={0.8}
+            >
+              <Text style={[styles.deviceActionBtnText, { color: colors.textSecondary }]}>Rename</Text>
+            </TouchableOpacity>
+
+            {connStatus === 'connected' ? (
+              <TouchableOpacity
+                style={[styles.deviceActionBtn, { backgroundColor: '#FEE2E2' }]}
+                onPress={() => connDisconnect()}
+                accessibilityRole="button"
+                accessibilityLabel="Disconnect device"
+              >
+                <X size={13} color="#DC2626" style={{ marginRight: 2 }} />
+                <Text style={[styles.deviceActionBtnText, { color: '#DC2626' }]}>Disconnect</Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                style={[styles.deviceActionBtn, { backgroundColor: '#E0F2FE' }]}
+                onPress={() => ConnectionManager.retry()}
+                accessibilityRole="button"
+                accessibilityLabel="Retry connection"
+              >
+                <RefreshCw size={13} color="#0284C7" style={{ marginRight: 2 }} />
+                <Text style={[styles.deviceActionBtnText, { color: '#0284C7' }]}>Retry</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+
+        {/* ================= OTHER REGISTERED DEVICES ================= */}
+        {otherDevices.length > 0 && (
+          <View style={{ marginTop: spacing.sm, marginBottom: spacing.sm }}>
+            <Text style={{ ...typography.h3, fontSize: 13, color: colors.textPrimary, marginBottom: spacing.xs }}>
+              Other Registered Devices ({otherDevices.length})
+            </Text>
+            {otherDevices.map((dev) => (
               <TouchableOpacity
                 key={dev.deviceId}
-                style={[
-                  styles.deviceCard,
-                  {
-                    padding: spacing.md,
-                    marginBottom: spacing.sm,
-                    borderColor: isSelected ? colors.primary : colors.border,
-                    borderWidth: isSelected ? 2 : 1,
-                  },
-                ]}
+                style={styles.otherDeviceItem}
                 onPress={() => {
                   setActiveDeviceId(dev.deviceId);
                   setDeviceConfig({
@@ -945,368 +1172,24 @@ export const DevicesScreen: React.FC = () => {
                 }}
               >
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <View
-                    style={[
-                      styles.deviceIconBox,
-                      { width: 44, height: 44, backgroundColor: isSelected ? '#EFF6FF' : '#F1F5F9' },
-                    ]}
-                  >
-                    <Cpu size={22} color={isSelected ? colors.primary : '#64748B'} />
-                  </View>
+                  <Cpu size={16} color="#64748B" />
                   <View style={{ flex: 1, marginLeft: 8 }}>
-                    <Text style={{ ...typography.body1, fontWeight: '700', color: colors.textPrimary }}>
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textPrimary }} numberOfLines={1}>
                       {dev.name}
                     </Text>
-                    <Text style={{ ...typography.caption, color: colors.textSecondary }}>
-                      {dev.model} • {dev.room} {dev.ipAddress ? `• ${dev.ipAddress}` : ''}
+                    <Text style={{ fontSize: 11, color: colors.textSecondary }} numberOfLines={1}>
+                      {dev.model} • {dev.room}
                     </Text>
                   </View>
-                  <View
-                    style={{
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                      borderRadius: 4,
-                      backgroundColor: isSelected ? '#ECFDF5' : '#F8FAFC',
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: '700',
-                        color: isSelected ? '#047857' : '#64748B',
-                      }}
-                    >
-                      {isSelected ? 'ACTIVE' : 'SELECT'}
-                    </Text>
+                  <View style={styles.switchDeviceBtn}>
+                    <Text style={styles.switchDeviceBtnText}>SELECT</Text>
                   </View>
                 </View>
               </TouchableOpacity>
-            );
-          })}
-        </View>
-      )}
-
-      {/* Legacy Fast Connect Button (Hidden when already connected) */}
-      {connStatus !== 'connected' && (
-        <TouchableOpacity
-          style={[styles.addDeviceButton, { marginBottom: spacing.md }]}
-          onPress={handleOpenPairing}
-          activeOpacity={0.8}
-        >
-          <Radio size={16} color={colors.textSecondary} />
-          <Text style={[styles.addDeviceText, { color: colors.textSecondary, fontSize: 13 }]}>
-            Manual Pairing &amp; Windows Audio Scan
-          </Text>
-        </TouchableOpacity>
-      )}
-
-      {/* Active Device Card */}
-      <View style={styles.deviceCard}>
-        <View style={styles.deviceHeader}>
-          <View style={styles.deviceIconBox}>
-            {isCurrentDeviceEarbuds ? (
-              <Headphones size={28} color={colors.primary} />
-            ) : (
-              <Cpu size={28} color={colors.primary} />
-            )}
+            ))}
           </View>
-          <View style={styles.deviceInfo}>
-            <Text style={styles.deviceName}>{connConnectedDevice?.name || deviceConfig?.deviceName || 'No device'}</Text>
-            <View style={styles.onlineRow}>
-              {connStatus === 'connecting' || connectionManagerState === 'RECONNECTING' ? (
-                <ActivityIndicator size="small" color={colors.primary} style={{ marginRight: 6 }} />
-              ) : (
-                <View
-                  style={[
-                    styles.dot,
-                    {
-                      backgroundColor:
-                        connStatus === 'connected'
-                          ? colors.safe
-                          : connectionManagerState === 'FAILED'
-                          ? colors.emergency
-                          : colors.offline,
-                    },
-                  ]}
-                />
-              )}
-              <Text
-                style={[
-                  styles.onlineText,
-                  {
-                    color:
-                      connStatus === 'connected'
-                        ? colors.safe
-                        : connectionManagerState === 'FAILED'
-                        ? colors.emergency
-                        : colors.offline,
-                  },
-                ]}
-              >
-                {connStatus === 'connected'
-                  ? 'CONNECTED'
-                  : connectionManagerState === 'RECONNECTING'
-                  ? 'RECONNECTING...'
-                  : connStatus === 'connecting'
-                  ? 'CONNECTING...'
-                  : connectionManagerState === 'FAILED'
-                  ? 'FAILED'
-                  : 'OFFLINE'}
-              </Text>
-              <Text style={styles.modeBadge}>
-                {isSimulatorMode
-                  ? '🧪 SIMULATED'
-                  : isCurrentDeviceEarbuds
-                  ? '🎧 WINDOWS BLUETOOTH AUDIO'
-                  : '📡 REAL HARDWARE'}
-              </Text>
-            </View>
-
-            {/* Disconnect Button when connected / Retry button when failed */}
-            {connStatus === 'connected' ? (
-              <TouchableOpacity
-                style={{
-                  marginTop: 8,
-                  backgroundColor: '#FEE2E2',
-                  paddingHorizontal: 10,
-                  paddingVertical: 5,
-                  borderRadius: borderRadius.md,
-                  alignSelf: 'flex-start',
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-                onPress={() => connDisconnect()}
-                accessibilityRole="button"
-                accessibilityLabel="Disconnect device"
-              >
-                <X size={13} color="#DC2626" />
-                <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>Disconnect</Text>
-              </TouchableOpacity>
-            ) : connectionManagerState === 'FAILED' || connStatus === 'error' ? (
-              <TouchableOpacity
-                style={{
-                  marginTop: 8,
-                  backgroundColor: '#E0F2FE',
-                  paddingHorizontal: 10,
-                  paddingVertical: 5,
-                  borderRadius: borderRadius.md,
-                  alignSelf: 'flex-start',
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-                onPress={() => ConnectionManager.retry()}
-                accessibilityRole="button"
-                accessibilityLabel="Retry connection"
-              >
-                <RefreshCw size={13} color="#0284C7" />
-                <Text style={{ fontSize: 11, fontWeight: '700', color: '#0284C7' }}>Retry Connection</Text>
-              </TouchableOpacity>
-            ) : null}
-          </View>
-        </View>
-
-        {/* 4-Pill Connectivity Status Row: Bluetooth, Wi-Fi, Cloud, Device */}
-        <View style={styles.connectivityStatusRow}>
-          <View style={styles.connPill}>
-            <View
-              style={[
-                styles.connDot,
-                { backgroundColor: (connConnectedDevice?.connectionType === 'BLE' && connStatus === 'connected') || bluetoothStatus === 'CONNECTED' ? colors.safe : colors.offline },
-              ]}
-            />
-            <Text style={styles.connText}>
-              Bluetooth: {(connConnectedDevice?.connectionType === 'BLE' && connStatus === 'connected') || bluetoothStatus === 'CONNECTED' ? 'Connected' : 'Disconnected'}
-            </Text>
-          </View>
-
-          <View style={styles.connPill}>
-            <View
-              style={[
-                styles.connDot,
-                {
-                  backgroundColor:
-                    effectiveWifiStatus === 'CONNECTED'
-                      ? colors.safe
-                      : effectiveWifiStatus === 'CONNECTING'
-                      ? '#F59E0B'
-                      : effectiveWifiStatus === 'FAILED'
-                      ? '#EF4444'
-                      : colors.offline,
-                },
-              ]}
-            />
-            <Text style={styles.connText}>
-              Wi-Fi:{' '}
-              {effectiveWifiStatus === 'CONNECTED'
-                ? 'Connected'
-                : effectiveWifiStatus === 'CONNECTING'
-                ? 'Connecting...'
-                : effectiveWifiStatus === 'FAILED'
-                ? 'Connection Failed'
-                : 'Disconnected'}
-            </Text>
-          </View>
-
-          <View style={styles.connPill}>
-            <View
-              style={[
-                styles.connDot,
-                { backgroundColor: cloudStatus === 'CONNECTED' ? colors.safe : colors.offline },
-              ]}
-            />
-            <Text style={styles.connText}>
-              Cloud: {cloudStatus === 'CONNECTED' ? 'Connected' : 'Disconnected'}
-            </Text>
-          </View>
-
-          <View style={styles.connPill}>
-            <View
-              style={[
-                styles.connDot,
-                { backgroundColor: connStatus === 'connected' ? colors.safe : connStatus === 'connecting' ? '#F59E0B' : colors.offline },
-              ]}
-            />
-            <Text style={styles.connText}>
-              Device: {connStatus === 'connected' ? 'Online' : connStatus === 'connecting' ? 'Connecting...' : 'Offline'}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.divider} />
-
-        <View style={styles.statsGrid}>
-          <StatItem
-            icon={<Server size={16} color={colors.textSecondary} />}
-            label="Device ID"
-            value={deviceConfig?.deviceId || '—'}
-          />
-          <StatItem
-            icon={<Activity size={16} color={colors.textSecondary} />}
-            label="Firmware / Profile"
-            value={telemetry?.firmwareVersion || '—'}
-          />
-          <StatItem
-            icon={
-              isCurrentDeviceEarbuds ? (
-                <Signal size={16} color={colors.textSecondary} />
-              ) : (
-                <Wifi size={16} color={colors.textSecondary} />
-              )
-            }
-            label={isCurrentDeviceEarbuds ? 'Audio Signal' : 'Wi-Fi RSSI'}
-            value={telemetry?.wifiRSSI ? `${telemetry.wifiRSSI} dBm` : '—'}
-          />
-          <StatItem
-            icon={
-              telemetry?.batteryLevel !== undefined ? (
-                <Battery size={16} color={colors.safe} />
-              ) : (
-                <Clock size={16} color={colors.textSecondary} />
-              )
-            }
-            label={telemetry?.batteryLevel !== undefined ? 'Battery Level' : 'Uptime'}
-            value={
-              telemetry?.batteryLevel !== undefined
-                ? `${telemetry.batteryLevel}%`
-                : telemetry?.uptime
-                ? `${telemetry.uptime}s`
-                : '—'
-            }
-          />
-        </View>
-
-        {/* Action Buttons */}
-        <View style={styles.deviceActions}>
-          {isCurrentDeviceEarbuds && (
-            <TouchableOpacity
-              style={[
-                styles.actionButton,
-                { backgroundColor: audioTestPlayed ? colors.safe : '#8B5CF6' },
-              ]}
-              onPress={playAudioChime}
-              activeOpacity={0.8}
-            >
-              <Volume2 size={16} color="#FFFFFF" style={{ marginRight: 6 }} />
-              <Text style={styles.actionButtonText}>
-                {audioTestPlayed ? '✓ Audio Chime Played!' : 'Test Earbuds Sound'}
-              </Text>
-            </TouchableOpacity>
-          )}
-          <TouchableOpacity
-            style={[styles.actionButton, { backgroundColor: '#0284C7' }]}
-            onPress={() => navigation.navigate('BathroomDesigner', { deviceId: activeDeviceId })}
-            activeOpacity={0.8}
-            accessibilityRole="button"
-            accessibilityLabel="3D Bathroom Setup and radar coverage"
-          >
-            <Sparkles size={14} color="#FFFFFF" style={{ marginRight: 4 }} />
-            <Text style={styles.actionButtonText}>3D Room</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.actionButton, { backgroundColor: colors.primary }]}
-            onPress={() => navigation.navigate('Settings')}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.actionButtonText}>Configure</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.actionButton,
-              {
-                backgroundColor: colors.background,
-                borderWidth: 1,
-                borderColor: colors.border,
-              },
-            ]}
-            onPress={handleOpenRename}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.actionButtonText, { color: colors.textSecondary }]}>Rename</Text>
-          </TouchableOpacity>
-        </View>
+        )}
       </View>
-
-      {/* Mode notice banner */}
-      {hardwareMode === 'DEMO_SIMULATOR' ? (
-        <View style={styles.demoNotice}>
-          <View style={styles.bannerHeader}>
-            <Text style={styles.demoNoticeTitle}>🧪 DEMO SIMULATOR ACTIVE</Text>
-            <TouchableOpacity
-              onPress={() => setHardwareMode('REAL_HARDWARE')}
-              style={styles.switchModePill}
-            >
-              <Text style={styles.switchModePillText}>Switch to Live Hardware</Text>
-            </TouchableOpacity>
-          </View>
-          <Text style={styles.demoNoticeText}>
-            Currently displaying simulated radar telemetry. To connect your real Bluetooth earbuds or
-            ESP32 board, click "+ Search Real Device" above.
-          </Text>
-        </View>
-      ) : (
-        <View style={styles.liveNotice}>
-          <View style={styles.bannerHeader}>
-            <Text style={styles.liveNoticeTitle}>
-              {isCurrentDeviceEarbuds
-                ? '🎧 LIVE BLUETOOTH AUDIO DEVICE'
-                : '📡 REAL HARDWARE ACTIVE'}
-            </Text>
-            <TouchableOpacity
-              onPress={() => setHardwareMode('DEMO_SIMULATOR')}
-              style={styles.switchModePill}
-            >
-              <Text style={styles.switchModePillText}>Switch to Demo</Text>
-            </TouchableOpacity>
-          </View>
-          <Text style={styles.liveNoticeText}>
-            Active link established with:{' '}
-            <Text style={{ fontWeight: '700' }}>{deviceConfig?.deviceName}</Text> (
-            {deviceConfig?.deviceId}).
-          </Text>
-        </View>
-      )}
 
       {/* Rename Modal */}
       <Modal visible={showRenameModal} transparent animationType="fade">
@@ -2088,6 +1971,204 @@ const styles = StyleSheet.create({
     maxWidth: 680,
     width: '100%',
     alignSelf: 'center',
+  },
+  deviceCountBadge: {
+    backgroundColor: '#EFF6FF',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  deviceCountBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.primary,
+  },
+  addDeviceCompactBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.primary,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: borderRadius.md,
+  },
+  addDeviceCompactBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  staleBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: borderRadius.md,
+    marginBottom: spacing.sm,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  staleBannerText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#B45309',
+    flex: 1,
+  },
+  activeDeviceCard: {
+    backgroundColor: colors.surface,
+    borderRadius: borderRadius.lg,
+    padding: spacing.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 3,
+    elevation: 2,
+    marginBottom: spacing.sm,
+  },
+  activeDeviceCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  activeDeviceIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: borderRadius.md,
+    backgroundColor: '#EFF6FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  activeDeviceName: {
+    ...typography.body1,
+    fontWeight: '700',
+    color: colors.textPrimary,
+    flex: 1,
+    marginRight: 6,
+  },
+  onlineBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+  },
+  onlineDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  onlineBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  activeDeviceSub: {
+    ...typography.caption,
+    color: colors.textSecondary,
+    marginTop: 2,
+  },
+  cardDivider: {
+    height: 1,
+    backgroundColor: colors.border,
+    marginVertical: spacing.sm,
+  },
+  gridSectionHeader: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#64748B',
+    letterSpacing: 0.8,
+    marginBottom: 6,
+  },
+  twoColGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 8,
+  },
+  gridCard: {
+    width: '48.5%',
+    backgroundColor: '#F8FAFC',
+    borderRadius: borderRadius.md,
+    padding: 8,
+    borderWidth: 1,
+    borderColor: '#F1F5F9',
+  },
+  gridCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  gridCardTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.textPrimary,
+  },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  statusDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 2.5,
+  },
+  statusPillText: {
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  gridCardDetail: {
+    fontSize: 10,
+    color: colors.textSecondary,
+  },
+  deviceActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  deviceActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: borderRadius.md,
+  },
+  deviceActionBtnOutline: {
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  deviceActionBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#FFFFFF',
+  },
+  otherDeviceItem: {
+    backgroundColor: colors.surface,
+    borderRadius: borderRadius.md,
+    padding: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    marginBottom: 6,
+  },
+  switchDeviceBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 4,
+    backgroundColor: '#EFF6FF',
+  },
+  switchDeviceBtnText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.primary,
   },
   deviceCard: {
     backgroundColor: colors.surface,

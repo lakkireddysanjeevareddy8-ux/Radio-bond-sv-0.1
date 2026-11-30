@@ -962,7 +962,7 @@ export const AddDeviceSearchScreen: React.FC<AddDeviceSearchScreenProps> = ({
           });
 
           clearAllWifiTimers();
-          const activeSsid = data.ssid || wifiSsid || 'Wi-Fi Network';
+          const activeSsid = data.ssid || data.saved_ssid || wifiSsid || '';
           setConnectedSsid(activeSsid);
           if (data.ip && data.ip !== '0.0.0.0') {
             setAssignedIpAddress(data.ip);

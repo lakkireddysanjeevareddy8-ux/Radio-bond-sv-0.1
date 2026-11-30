@@ -72,6 +72,13 @@ export const DashboardScreen: React.FC = () => {
     isOnline,
     bluetoothStatus,
     wifiStatus,
+    cloudStatus,
+    supabaseStatus,
+    esp32CloudStatus,
+    radarStatus,
+    micStatus,
+    voiceInferenceStatus,
+    refreshCloudConnectivity,
     activeEmergency,
     setActiveEmergency,
     voicePrompt,
@@ -100,27 +107,19 @@ export const DashboardScreen: React.FC = () => {
   const [showCaregiversModal, setShowCaregiversModal] = useState<boolean>(false);
   const [showBatteryOptModal, setShowBatteryOptModal] = useState<boolean>(false);
   const [isPullRefreshing, setIsPullRefreshing] = useState<boolean>(false);
-  const [isCloudConnected, setIsCloudConnected] = useState<boolean>(true);
+  const isCloudConnected = cloudStatus === 'CONNECTED';
   const [isConnectionDetailsExpanded, setIsConnectionDetailsExpanded] = useState<boolean>(false);
 
-  // Periodic Cloud Ingress reachability check
+  // Periodic Cloud Ingress reachability check via single source of truth in useAppStore
   useEffect(() => {
-    let mounted = true;
-    const checkCloud = async () => {
-      try {
-        const ok = await DeviceProvisioningService.checkCloudConnectivity(3500);
-        if (mounted) setIsCloudConnected(ok);
-      } catch {
-        if (mounted) setIsCloudConnected(false);
-      }
-    };
-    checkCloud();
-    const interval = setInterval(checkCloud, 30000);
+    refreshCloudConnectivity().catch(() => {});
+    const interval = setInterval(() => {
+      refreshCloudConnectivity().catch(() => {});
+    }, 30000);
     return () => {
-      mounted = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [refreshCloudConnectivity]);
 
   const handleDashboardRefresh = async () => {
     setIsPullRefreshing(true);
@@ -210,16 +209,23 @@ export const DashboardScreen: React.FC = () => {
     }
   };
 
+  const isChecking = connectionManagerState === 'CHECKING' || connStatus === 'checking';
   const isBleConnected =
     (connStatus === 'connected' && connectedDevice?.connectionType === 'BLE') ||
-    bluetoothStatus === 'CONNECTED';
-  const isWifiConnected =
-    wifiStatus === 'CONNECTED' ||
-    Boolean(connectedDevice?.connectionType === 'WIFI' && connStatus === 'connected');
-  const activeSsid = connectedDevice?.ssid || activeDevice?.ssid;
+    (bluetoothStatus === 'CONNECTED' && connectionManagerState === 'CONNECTED');
   const hasFreshTelemetry = Boolean(
-    telemetry?.timestamp && Date.now() - new Date(telemetry.timestamp).getTime() < 30000
+    telemetry?.timestamp && Date.now() - new Date(telemetry.timestamp).getTime() < 10000
   );
+  // Wi-Fi is ONLY genuinely connected if BLE link confirms it or fresh telemetry has arrived
+  const isWifiConnected =
+    (isBleConnected || hasFreshTelemetry) &&
+    (wifiStatus === 'CONNECTED' ||
+      Boolean(connectedDevice?.connectionType === 'WIFI' && connStatus === 'connected'));
+  const rawSsid = connectedDevice?.ssid || activeDevice?.ssid || deviceHealth?.ssid;
+  const activeSsid = (rawSsid && rawSsid !== 'Wi-Fi Network') ? rawSsid : undefined;
+  const logicalDeviceId = connectedDevice?.logicalDeviceId || activeDevice?.logicalDeviceId || deviceConfig?.deviceId || 'WSG-000001';
+  const bleMacAddress = connectedDevice?.macAddress || activeDevice?.macAddress || (connectedDevice?.connectionType === 'BLE' ? connectedDevice?.id : undefined);
+  const assignedIp = connectedDevice?.ipAddress || activeDevice?.ipAddress || deviceHealth?.ipAddress;
   const isDeviceConnected = isBleConnected || (isWifiConnected && (isOnline || hasFreshTelemetry));
 
   const isSensorsOk = isDeviceConnected && deviceHealth?.sensorsOk !== false && deviceHealth?.radarStatus !== 'FAULT' && deviceHealth?.micStatus !== 'FAULT';
@@ -326,8 +332,8 @@ export const DashboardScreen: React.FC = () => {
 
           {/* Quick status pill for top row */}
           <Pill
-            tone={isDeviceConnected ? 'safe' : 'offline'}
-            label={isDeviceConnected ? 'ONLINE' : 'OFFLINE'}
+            tone={isDeviceConnected ? 'safe' : isChecking ? 'warning' : 'offline'}
+            label={isDeviceConnected ? 'ONLINE' : isChecking ? 'CHECKING' : 'OFFLINE'}
             size="sm"
           />
         </View>
@@ -336,7 +342,14 @@ export const DashboardScreen: React.FC = () => {
         <View style={styles.twoColumnGrid}>
           {/* Col 1: Bluetooth */}
           <View style={styles.gridItem}>
-            {connectionManagerState === 'RECONNECTING' ? (
+            {connectionManagerState === 'CHECKING' ? (
+              <Pill
+                tone="warning"
+                icon={<ActivityIndicator size="small" color={colors.warningText} style={{ transform: [{ scale: 0.6 }] }} />}
+                label="Bluetooth: Verifying..."
+                size="sm"
+              />
+            ) : connectionManagerState === 'RECONNECTING' ? (
               <TouchableOpacity
                 activeOpacity={0.7}
                 onPress={() => ConnectionManager.retry()}
@@ -394,18 +407,20 @@ export const DashboardScreen: React.FC = () => {
               accessibilityLabel={isWifiConnected ? 'Wi-Fi Connected' : 'Wi-Fi Not connected, tap to set up'}
             >
               <Pill
-                tone={isWifiConnected ? 'safe' : 'warning'}
+                tone={isWifiConnected ? 'safe' : isChecking ? 'warning' : 'offline'}
                 icon={
                   isWifiConnected ? (
                     <Wifi size={12} color={colors.safeText} />
                   ) : (
-                    <WifiOff size={12} color={colors.warningText} />
+                    <WifiOff size={12} color={isChecking ? colors.warningText : colors.offlineText} />
                   )
                 }
                 label={
                   isWifiConnected
                     ? `Wi-Fi: Connected${activeSsid ? ` (${activeSsid.length > 10 ? `${activeSsid.slice(0, 9)}…` : activeSsid})` : ''}`
-                    : 'Wi-Fi: Not connected'
+                    : isChecking
+                    ? 'Wi-Fi: Checking...'
+                    : 'Wi-Fi: Unavailable'
                 }
                 size="sm"
               />
@@ -535,7 +550,7 @@ export const DashboardScreen: React.FC = () => {
             )}
 
             {/* Device Disconnected Interruption Warning */}
-            {!isBleConnected && !isWifiConnected && (
+            {!isChecking && !isBleConnected && !isWifiConnected && (
               <Card tone="emergency" style={[styles.offlineCard, { marginBottom: spacing.md }]}>
                 <View style={styles.offlineHeader}>
                   <View style={styles.offlineTitleWrap}>
@@ -602,35 +617,51 @@ export const DashboardScreen: React.FC = () => {
             {isConnectionDetailsExpanded && (
               <Card style={styles.expandedConnCard}>
                 <View style={styles.connDetailRow}>
-                  <Text style={styles.connDetailLabel}>BLE Device ID:</Text>
-                  <Text style={styles.connDetailValue}>{connectedDevice?.id || activeDevice?.deviceId || 'WSG-000001'}</Text>
+                  <Text style={styles.connDetailLabel}>Device ID (Logical):</Text>
+                  <Text style={styles.connDetailValue}>{logicalDeviceId}</Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Bluetooth MAC:</Text>
+                  <Text style={styles.connDetailValue}>{bleMacAddress || '—'}</Text>
                 </View>
                 <View style={styles.connDetailRow}>
                   <Text style={styles.connDetailLabel}>Wi-Fi SSID:</Text>
                   <Text style={styles.connDetailValue} numberOfLines={1} ellipsizeMode="tail">
-                    {activeSsid || 'None'}
+                    {activeSsid || 'Not Connected'}
                   </Text>
                 </View>
                 <View style={styles.connDetailRow}>
                   <Text style={styles.connDetailLabel}>IP Address:</Text>
-                  <Text style={styles.connDetailValue}>{connectedDevice?.ipAddress || activeDevice?.ipAddress || 'Not Assigned'}</Text>
+                  <Text style={styles.connDetailValue}>{assignedIp || '—'}</Text>
                 </View>
                 <View style={styles.connDetailRow}>
-                  <Text style={styles.connDetailLabel}>Radar Status:</Text>
-                  <Text style={[styles.connDetailValue, { color: deviceHealth?.radarStatus === 'OK' ? colors.safe : colors.warning }]}>
-                    {deviceHealth?.radarStatus || (isBleConnected ? 'OK' : 'Unknown')}
+                  <Text style={styles.connDetailLabel}>Radar Hardware:</Text>
+                  <Text style={[styles.connDetailValue, { color: (deviceHealth?.radarStatus || radarStatus) === 'OK' ? colors.safe : colors.warning }]}>
+                    {deviceHealth?.radarStatus || radarStatus || (isBleConnected ? 'OK' : 'Unknown')}
                   </Text>
                 </View>
                 <View style={styles.connDetailRow}>
-                  <Text style={styles.connDetailLabel}>Microphone:</Text>
-                  <Text style={[styles.connDetailValue, { color: deviceHealth?.micStatus === 'OK' ? colors.safe : '#94A3B8' }]}>
-                    {deviceHealth?.micStatus === 'OK' ? 'Active' : 'Disabled (Hardware Fault)'}
+                  <Text style={styles.connDetailLabel}>Microphone Capture:</Text>
+                  <Text style={[styles.connDetailValue, { color: (deviceHealth?.micStatus || micStatus) === 'OK' ? colors.safe : '#94A3B8' }]}>
+                    {(deviceHealth?.micStatus || micStatus) === 'OK' ? 'Operational' : 'Fault / Offline'}
+                  </Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Voice Recognition:</Text>
+                  <Text style={[styles.connDetailValue, { color: '#94A3B8' }]}>
+                    Disabled (Diagnostic FW)
                   </Text>
                 </View>
                 <View style={styles.connDetailRow}>
                   <Text style={styles.connDetailLabel}>Cloud Backend:</Text>
                   <Text style={[styles.connDetailValue, { color: isCloudConnected ? colors.safe : colors.warning }]}>
                     {isCloudConnected ? 'Supabase Ingress Active' : 'Unreachable'}
+                  </Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>ESP32 Cloud Ingress:</Text>
+                  <Text style={[styles.connDetailValue, { color: esp32CloudStatus === 'CONNECTED' ? colors.safe : '#94A3B8' }]}>
+                    {esp32CloudStatus === 'CONNECTED' ? 'Active Heartbeat' : 'Unconfigured'}
                   </Text>
                 </View>
               </Card>

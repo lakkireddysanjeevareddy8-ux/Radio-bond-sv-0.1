@@ -6,13 +6,15 @@ import { SecureTokenStorage } from '../utils/secureTokenStorage';
 
 export interface SavedDevice {
   deviceId: string;
+  logicalDeviceId?: string; // Logical WSG-01 ID (e.g. 'WSG-000001')
+  macAddress?: string;      // Bluetooth MAC address
   name: string;
   model: string;
   room: string;
   ipAddress?: string;
   isOnline: boolean;
   lastSeen: string;
-  firmwareVersion: string;
+  firmwareVersion?: string;
   sensor: string; // 'LD2410C'
   connectionType: 'WIFI' | 'BLE';
   ssid?: string;
@@ -44,7 +46,11 @@ const loadPersistedDevices = (): SavedDevice[] => {
     if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        return JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          // Strictly mark isOnline: false on load until live handshake/telemetry arrives
+          return parsed.map((d: SavedDevice) => ({ ...d, isOnline: false }));
+        }
       }
     }
   } catch (e) {
@@ -65,9 +71,11 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
     try {
       const loaded = await storage.getJSON<SavedDevice[]>(STORAGE_KEY, []);
       if (Array.isArray(loaded) && loaded.length > 0) {
+        // Strictly mark isOnline: false until verified live
+        const offlineLoaded = loaded.map((d) => ({ ...d, isOnline: false }));
         set({
-          devices: loaded,
-          activeDeviceId: get().activeDeviceId || loaded[0]?.deviceId || null,
+          devices: offlineLoaded,
+          activeDeviceId: get().activeDeviceId || offlineLoaded[0]?.deviceId || null,
         });
       }
       // 1. Sync owned devices from cloud account (enables phone replacement / app reinstallation)
@@ -100,7 +108,7 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
         room: d.room || 'Primary Washroom',
         isOnline: true,
         lastSeen: d.last_seen ? new Date(d.last_seen).toLocaleTimeString() : new Date().toLocaleTimeString(),
-        firmwareVersion: d.firmware_version || 'v1.0.0-esp32',
+        firmwareVersion: d.firmware_version || undefined,
         sensor: 'LD2410C',
         connectionType: 'WIFI',
         userRole: 'OWNER',
@@ -166,7 +174,7 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
         room: 'Shared Washroom',
         isOnline: true,
         lastSeen: d.last_seen ? new Date(d.last_seen).toLocaleTimeString() : new Date().toLocaleTimeString(),
-        firmwareVersion: d.firmware_version || 'v1.0.0-esp32',
+        firmwareVersion: d.firmware_version || undefined,
         sensor: 'LD2410C',
         connectionType: 'WIFI',
         userRole: 'SHARED_VIEWER',
@@ -267,7 +275,17 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
       let updated: SavedDevice[];
       if (idx >= 0) {
         updated = [...state.devices];
-        updated[idx] = { ...updated[idx], ...normalizedDevice };
+        const existing = updated[idx];
+        updated[idx] = {
+          ...existing,
+          ...normalizedDevice,
+          // Preserve valid metadata when incoming value is missing or empty
+          logicalDeviceId: normalizedDevice.logicalDeviceId || existing.logicalDeviceId,
+          macAddress: normalizedDevice.macAddress || existing.macAddress,
+          ipAddress: normalizedDevice.ipAddress || existing.ipAddress,
+          ssid: (normalizedDevice.ssid && normalizedDevice.ssid !== 'Wi-Fi Network') ? normalizedDevice.ssid : existing.ssid,
+          firmwareVersion: normalizedDevice.firmwareVersion || existing.firmwareVersion,
+        };
       } else {
         updated = [...state.devices, normalizedDevice];
       }

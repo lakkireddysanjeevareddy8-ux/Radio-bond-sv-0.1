@@ -3,6 +3,8 @@ import { ProductDefinition, PRODUCT_CATALOG } from './productCatalog';
 import { NativeBluetoothService, base64ToBytes, bytesToBase64 } from './nativeBluetoothService';
 import { EscalationLogEntry, EscalationConfig, EmergencyEvent } from '../types';
 import { useAppStore } from '../store/useAppStore';
+import { useConnectionStore } from '../store/useConnectionStore';
+import { useDeviceStore } from '../store/useDeviceStore';
 import { EmergencyPushService } from './EmergencyPushService';
 import { storage } from '../utils/storage';
 import { logger } from '../utils/logger';
@@ -1398,26 +1400,46 @@ export class BluetoothService {
     console.log(`[event] parsed ${JSON.stringify(parsed)}`);
 
     // Ingest genuine real-time Heartbeat & Sensor Telemetry into App Store
+    const curTelemetry = useAppStore.getState().telemetry;
+    const curHealth = useAppStore.getState().deviceHealth;
+    const curConn = useConnectionStore.getState().connectedDevice;
+
     if (msg.kind === 'heartbeat' || String(parsed?.status || '').toUpperCase() === 'HEARTBEAT') {
       const hb = (msg.kind === 'heartbeat' ? msg.data : parsed) as any;
-      const hbDevId = hb.device_id || parsed.device_id || session.device.id || 'WSG-000001';
+      const logicalId = hb.device_id || parsed.device_id || curConn?.logicalDeviceId || curHealth?.logicalDeviceId;
+      const macAddr = session?.device?.id || curConn?.macAddress;
+      const hbDevId = logicalId || macAddr || 'WSG-000001';
       const isPresence = hb.device_state === 'PRESENT' || hb.device_state === 'PERSON_PRESENT' || Boolean(parsed.presenceDetected);
+      const radarSt: 'OK' | 'FAULT' = (hb.radar_status === 'FAULT' || parsed.radar_status === 'FAULT') ? 'FAULT' : 'OK';
+      const micSt: 'OK' | 'FAULT' = (hb.mic_status === 'OK' || parsed.mic_status === 'OK') ? 'OK' : 'FAULT';
+      const fwVer = hb.fw || parsed.fw || curHealth?.fw || curConn?.firmwareVersion;
+      const realUptime = typeof hb.uptime === 'number' ? hb.uptime : (typeof parsed.uptime === 'number' ? parsed.uptime : (curHealth?.uptime || 0));
+      const realHeap = typeof hb.free_heap === 'number' ? hb.free_heap : (typeof parsed.free_heap === 'number' ? parsed.free_heap : curHealth?.freeHeap);
+      const realRssi = typeof hb.rssi === 'number' ? hb.rssi : (typeof parsed.rssi === 'number' ? parsed.rssi : (session.device.rssi || curHealth?.rssi));
+
+      useAppStore.getState().setRadarStatus(radarSt);
+      useAppStore.getState().setMicStatus(micSt);
 
       useAppStore.getState().setDeviceHealth({
         deviceId: hbDevId,
+        logicalDeviceId: logicalId,
+        macAddress: macAddr,
         batteryPct: typeof parsed.battery === 'number' ? parsed.battery : null,
-        rssi: typeof hb.rssi === 'number' ? hb.rssi : (typeof parsed.rssi === 'number' ? parsed.rssi : session.device.rssi),
+        rssi: realRssi,
         lastSeenAt: new Date().toISOString(),
-        radarStatus: (hb.radar_status === 'FAULT' || parsed.radar_status === 'FAULT') ? 'FAULT' : 'OK',
-        micStatus: (hb.mic_status === 'OK' || parsed.mic_status === 'OK') ? 'OK' : 'FAULT',
+        radarStatus: radarSt,
+        micStatus: micSt,
+        voiceInferenceStatus: 'DISABLED',
         speakerStatus: 'OK',
         buzzerStatus: 'OK',
-        sensorsOk: hb.sensors_ok !== undefined ? Boolean(hb.sensors_ok) : (hb.radar_status === 'OK'),
+        sensorsOk: hb.sensors_ok !== undefined ? Boolean(hb.sensors_ok) : (radarSt === 'OK'),
         wifiStatus: (hb.wifi_state === 'CONNECTED' || parsed.wifi_state === 'CONNECTED') ? 'CONNECTED' : 'OFFLINE',
+        ssid: curHealth?.ssid || curConn?.ssid,
+        ipAddress: curHealth?.ipAddress || curConn?.ipAddress,
         bleStatus: 'CONNECTED',
-        uptime: typeof hb.uptime === 'number' ? hb.uptime : Number(parsed.uptime || 0),
-        freeHeap: typeof hb.free_heap === 'number' ? hb.free_heap : Number(parsed.free_heap || 0),
-        fw: hb.fw || parsed.fw,
+        uptime: realUptime,
+        freeHeap: realHeap,
+        fw: fwVer,
         rawPayload: parsed,
       });
 
@@ -1429,37 +1451,109 @@ export class BluetoothService {
         stillnessSeconds: Number(parsed.stillness_seconds || 0),
         state: (hb.device_state === 'EMERGENCY' ? 'EMERGENCY' : isPresence ? 'PERSON_PRESENT' : 'IDLE') as any,
         voiceDetected: false,
-        wifiRSSI: typeof hb.rssi === 'number' ? hb.rssi : -65,
-        uptime: typeof hb.uptime === 'number' ? hb.uptime : Number(parsed.uptime || 0),
-        firmwareVersion: hb.fw || parsed.fw || 'WSG-01-1.0.1',
+        wifiRSSI: typeof realRssi === 'number' ? realRssi : 0,
+        uptime: realUptime,
+        firmwareVersion: fwVer || '—',
       });
 
       if (hb.wifi_state) {
         useAppStore.getState().setWifiStatus(hb.wifi_state === 'CONNECTED' ? 'CONNECTED' : 'DISCONNECTED');
       }
       useAppStore.getState().setDeviceNotResponding(false);
+
+      // Preserve metadata in connectedDevice & deviceStore
+      if (curConn) {
+        useConnectionStore.setState({
+          connectedDevice: {
+            ...curConn,
+            logicalDeviceId: logicalId || curConn.logicalDeviceId,
+            macAddress: macAddr || curConn.macAddress,
+            firmwareVersion: fwVer || curConn.firmwareVersion,
+          },
+        });
+      }
+      const activeDevId = useDeviceStore.getState().activeDeviceId;
+      if (activeDevId) {
+        const activeDev = useDeviceStore.getState().getActiveDevice();
+        if (activeDev) {
+          useDeviceStore.getState().addOrUpdateDevice({
+            ...activeDev,
+            logicalDeviceId: logicalId || activeDev.logicalDeviceId,
+            macAddress: macAddr || activeDev.macAddress,
+            firmwareVersion: fwVer || activeDev.firmwareVersion,
+            isOnline: true,
+          });
+        }
+      }
     }
 
     // Ingest genuine Wi-Fi status messages
     if (msg.kind === 'wifi_status' || parsed?.type === 'status') {
       const st = (msg.kind === 'wifi_status' ? msg.data : parsed) as any;
-      if (st.status === 'CONNECTED' || st.state === 'WIFI_CONNECTED') {
+      const isConnected = st.status === 'CONNECTED' || st.state === 'WIFI_CONNECTED';
+      const isDisconnected = st.status === 'DISCONNECTED' || st.status === 'NO_SSID' || st.status === 'WIFI_TIMEOUT';
+      if (isConnected) {
         useAppStore.getState().setWifiStatus('CONNECTED');
-      } else if (st.status === 'DISCONNECTED' || st.status === 'NO_SSID' || st.status === 'WIFI_TIMEOUT') {
+      } else if (isDisconnected) {
         useAppStore.getState().setWifiStatus('DISCONNECTED');
       }
+
       const rStatus = st?.radar_status || parsed?.radar_status;
       const mStatus = st?.mic_status || parsed?.mic_status;
-      if (rStatus || mStatus) {
-        const curHealth = useAppStore.getState().deviceHealth;
-        useAppStore.getState().setDeviceHealth({
-          deviceId: parsed.device_id || session.device.id || 'WSG-000001',
-          ...curHealth,
-          lastSeenAt: new Date().toISOString(),
-          radarStatus: rStatus || curHealth?.radarStatus || 'OK',
-          micStatus: mStatus || curHealth?.micStatus || 'FAULT',
-          bleStatus: 'CONNECTED',
+      if (rStatus) useAppStore.getState().setRadarStatus(rStatus === 'FAULT' ? 'FAULT' : 'OK');
+      if (mStatus) useAppStore.getState().setMicStatus(mStatus === 'OK' ? 'OK' : 'FAULT');
+
+      const incomingSsid = (typeof st?.ssid === 'string' && st.ssid.length > 0) ? st.ssid : (typeof st?.saved_ssid === 'string' && st.saved_ssid.length > 0 ? st.saved_ssid : undefined);
+      const incomingIp = (typeof st?.ip === 'string' && st.ip.length > 0) ? st.ip : undefined;
+      const logicalId = st?.device_id || parsed?.device_id || curConn?.logicalDeviceId || curHealth?.logicalDeviceId;
+      const macAddr = session?.device?.id || curConn?.macAddress;
+      const fwVer = st?.fw || parsed?.fw || curHealth?.fw || curConn?.firmwareVersion;
+
+      const updatedHealth = useAppStore.getState().deviceHealth;
+      useAppStore.getState().setDeviceHealth({
+        deviceId: logicalId || macAddr || 'WSG-000001',
+        ...updatedHealth,
+        logicalDeviceId: logicalId || updatedHealth?.logicalDeviceId,
+        macAddress: macAddr || updatedHealth?.macAddress,
+        lastSeenAt: new Date().toISOString(),
+        radarStatus: rStatus || updatedHealth?.radarStatus || 'OK',
+        micStatus: mStatus || updatedHealth?.micStatus || 'FAULT',
+        voiceInferenceStatus: 'DISABLED',
+        bleStatus: 'CONNECTED',
+        wifiStatus: isConnected ? 'CONNECTED' : (isDisconnected ? 'OFFLINE' : (updatedHealth?.wifiStatus || 'OFFLINE')),
+        ssid: incomingSsid || updatedHealth?.ssid || curConn?.ssid,
+        ipAddress: incomingIp || updatedHealth?.ipAddress || curConn?.ipAddress,
+        fw: fwVer || updatedHealth?.fw,
+      });
+
+      // Update connectedDevice and activeDevice in store, preserving metadata
+      const freshConn = useConnectionStore.getState().connectedDevice;
+      if (freshConn) {
+        useConnectionStore.setState({
+          connectedDevice: {
+            ...freshConn,
+            logicalDeviceId: logicalId || freshConn.logicalDeviceId,
+            macAddress: macAddr || freshConn.macAddress,
+            ssid: incomingSsid || freshConn.ssid,
+            ipAddress: incomingIp || freshConn.ipAddress,
+            firmwareVersion: fwVer || freshConn.firmwareVersion,
+          },
         });
+      }
+      const activeDevId = useDeviceStore.getState().activeDeviceId;
+      if (activeDevId) {
+        const activeDev = useDeviceStore.getState().getActiveDevice();
+        if (activeDev) {
+          useDeviceStore.getState().addOrUpdateDevice({
+            ...activeDev,
+            logicalDeviceId: logicalId || activeDev.logicalDeviceId,
+            macAddress: macAddr || activeDev.macAddress,
+            ssid: incomingSsid || activeDev.ssid,
+            ipAddress: incomingIp || activeDev.ipAddress,
+            firmwareVersion: fwVer || activeDev.firmwareVersion,
+            isOnline: true,
+          });
+        }
       }
     }
 

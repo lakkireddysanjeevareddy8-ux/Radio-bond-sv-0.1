@@ -83,21 +83,38 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     }
 
     // 2. Sync to useDeviceStore so active device matches
-    const saved: SavedDevice = {
-      deviceId: device.id,
+    const curConn = get().connectedDevice;
+    const mergedDevice: ConnectedDeviceInfo = {
+      ...curConn,
+      ...device,
+      connectionType: device.connectionType || curConn?.connectionType || 'BLE',
+      id: device.id,
       name: device.name,
-      model: device.model || (device.isEarbuds ? 'Bluetooth Audio Device' : 'WSG-01 Caregiver Unit'),
-      room: device.room || 'Main Bathroom',
+      logicalDeviceId: device.logicalDeviceId || curConn?.logicalDeviceId,
+      macAddress: device.macAddress || curConn?.macAddress || (device.connectionType === 'BLE' ? device.id : undefined),
+      ipAddress: device.ipAddress || curConn?.ipAddress,
+      ssid: (device.ssid && device.ssid !== 'Wi-Fi Network') ? device.ssid : curConn?.ssid,
+      firmwareVersion: device.firmwareVersion || curConn?.firmwareVersion,
+    };
+
+    const saved: SavedDevice = {
+      deviceId: mergedDevice.id,
+      logicalDeviceId: mergedDevice.logicalDeviceId,
+      macAddress: mergedDevice.macAddress,
+      name: mergedDevice.name,
+      model: mergedDevice.model || (mergedDevice.isEarbuds ? 'Bluetooth Audio Device' : 'WSG-01 Caregiver Unit'),
+      room: mergedDevice.room || 'Main Bathroom',
       isOnline: true,
       lastSeen: new Date().toLocaleTimeString(),
-      firmwareVersion: device.firmwareVersion || 'v1.2.0-esp32',
+      firmwareVersion: mergedDevice.firmwareVersion,
       sensor: 'LD2410C',
-      connectionType: device.connectionType,
-      ipAddress: device.ipAddress,
+      connectionType: mergedDevice.connectionType,
+      ipAddress: mergedDevice.ipAddress,
+      ssid: mergedDevice.ssid,
       userRole: 'OWNER',
     };
     useDeviceStore.getState().addOrUpdateDevice(saved);
-    useDeviceStore.getState().setActiveDeviceId(device.id);
+    useDeviceStore.getState().setActiveDeviceId(mergedDevice.id);
 
     // 3. Attach Web GATT disconnect listener if available (guarded against duplicates)
     if (device.rawDevice && typeof device.rawDevice.addEventListener === 'function') {
@@ -149,7 +166,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     set({
       status: 'connected',
-      connectedDevice: device,
+      connectedDevice: mergedDevice,
       lastError: null,
       lastConnectedDeviceId: device.id,
     });
@@ -256,6 +273,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       set({ status: 'disconnected', connectedDevice: null });
       useAppStore.getState().setIsOnline(false);
       useAppStore.getState().setBluetoothStatus('DISCONNECTED');
+      useAppStore.getState().setWifiStatus('DISCONNECTED');
     } catch (e) {
       console.warn('[useConnectionStore] init error:', e);
     }

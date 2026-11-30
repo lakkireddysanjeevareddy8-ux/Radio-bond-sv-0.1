@@ -13,7 +13,8 @@ export class DeviceCommunicationService {
   private status: ConnectionStatus = 'DISCONNECTED';
   private heartbeatTimer: any = null;
   private lastTelemetryTime: number = 0;
-  private static readonly STALE_HEARTBEAT_MS = 15000; // 15s timeout for 3s telemetry interval
+  public static readonly FRESH_HEARTBEAT_MS = 6000; // Fresh <= 6s
+  public static readonly STALE_HEARTBEAT_MS = 10000; // Stale 6-10s, Unavailable > 10s
 
   // Hardware Diagnostics & Heartbeat Watchdog
   private currentDeviceId: string = '';
@@ -184,10 +185,19 @@ export class DeviceCommunicationService {
         }
       } catch {}
 
-      // 1. Telemetry staleness for Wi-Fi/Supabase mode
-      if (this.lastTelemetryTime > 0 && Date.now() - this.lastTelemetryTime > DeviceCommunicationService.STALE_HEARTBEAT_MS) {
-        if (this.status === 'CONNECTED') {
-          console.warn('[DeviceCommunicationService] Supabase telemetry heartbeat delayed');
+      // 1. Telemetry staleness watchdog: fresh <= 6s, stale 6-10s, unavailable > 10s
+      if (this.lastTelemetryTime > 0) {
+        const timeDiff = Date.now() - this.lastTelemetryTime;
+        if (timeDiff > DeviceCommunicationService.STALE_HEARTBEAT_MS) {
+          if (this.status === 'CONNECTED') {
+            console.warn('[DeviceCommunicationService] Telemetry unavailable (>10s), marking offline');
+          }
+          useAppStore.getState().setIsOnline(false);
+          useAppStore.getState().setDeviceNotResponding(true);
+        } else if (timeDiff > DeviceCommunicationService.FRESH_HEARTBEAT_MS) {
+          if (this.status === 'CONNECTED') {
+            console.warn('[DeviceCommunicationService] Telemetry heartbeat delayed (stale: 6-10s)');
+          }
         }
       }
 
@@ -263,6 +273,7 @@ export class DeviceCommunicationService {
   private handleSupabaseTelemetry(row: any) {
     if (!row) return;
     this.lastTelemetryTime = Date.now();
+    this.offlineNotificationDispatched = false;
     const telemetry: Telemetry = {
       deviceId: row.device_id || row.deviceId || 'ESP32-LIVE',
       timestamp: row.created_at || row.timestamp || new Date().toISOString(),

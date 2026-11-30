@@ -183,7 +183,7 @@ export class WifiStepStateMachine {
     if (type === 'WIFI_STATUS' || type === 'STATUS') {
       if (normStatus === 'CONNECTED' || normState === 'WIFI_CONNECTED') {
         this.clearAllTimers();
-        const activeSsid = data.ssid || this.state.wifiSsid || 'Wi-Fi Network';
+        const activeSsid = data.ssid || data.saved_ssid || this.state.wifiSsid || '';
         const activeIp = data.ip && data.ip !== '0.0.0.0' ? data.ip : undefined;
         this.updateState({
           subState: 'ALREADY_CONNECTED',

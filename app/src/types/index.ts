@@ -284,6 +284,8 @@ export type PowerSourceType = 'BATTERY' | 'MAINS';
 
 export interface DeviceHealth {
   deviceId: string;
+  logicalDeviceId?: string;
+  macAddress?: string;
   batteryPct?: number | null;
   rssi?: number;
   powerSource?: PowerSourceType;
@@ -291,10 +293,13 @@ export interface DeviceHealth {
   radarStatus?: 'OK' | 'DEGRADED' | 'FAULT';
   micLevel?: number;
   micStatus?: 'OK' | 'FAULT';
+  voiceInferenceStatus?: 'DISABLED' | 'ACTIVE' | 'NOT_SUPPORTED';
   speakerStatus?: 'OK' | 'FAULT';
   buzzerStatus?: 'OK' | 'FAULT';
   sensorsOk?: boolean;
   wifiStatus?: 'CONNECTED' | 'CONNECTING' | 'OFFLINE';
+  ssid?: string;
+  ipAddress?: string;
   bleStatus?: 'CONNECTED' | 'ADVERTISING' | 'IDLE';
   cloudStatus?: 'CONNECTED' | 'DISCONNECTED' | 'ERROR';
   heartbeatIntervalMin?: number;

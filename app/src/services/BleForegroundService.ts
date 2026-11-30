@@ -11,6 +11,8 @@ class BleForegroundServiceClass {
   private isChannelInitialized: boolean = false;
   private currentDeviceName: string = '';
   private isForegroundActive: boolean = false;
+  private lastStatusText: string = '';
+  private lastReconnectingState: boolean | null = null;
 
   /**
    * Initializes the dedicated Android low-importance notification channel
@@ -48,6 +50,8 @@ class BleForegroundServiceClass {
     this.currentDeviceName = deviceName || 'Washroom Safety Guardian';
     this.isForegroundActive = true;
     const statusText = `Connected to ${this.currentDeviceName} — 24/7 safety monitoring active`;
+    this.lastStatusText = statusText;
+    this.lastReconnectingState = false;
 
     // 1. Genuine native Android connectedDevice service
     if (WSGForegroundService && typeof WSGForegroundService.startService === 'function') {
@@ -60,7 +64,7 @@ class BleForegroundServiceClass {
       }
     }
 
-    // 2. Fallback via expo-notifications
+    // 2. Fallback via expo-notifications (strictly silent)
     try {
       await this.initChannel();
       const Notifications = require('expo-notifications');
@@ -72,6 +76,9 @@ class BleForegroundServiceClass {
           body: statusText,
           sticky: true,
           autoDismiss: false,
+          sound: null,
+          vibrate: [],
+          channelId: BleForegroundServiceClass.CHANNEL_ID,
           priority: Notifications.AndroidNotificationPriority.LOW,
           color: '#0EA5E9',
         },
@@ -85,7 +92,8 @@ class BleForegroundServiceClass {
   }
 
   /**
-   * Updates notification content during reconnect loop.
+   * Updates notification content during reconnect loop silently without alert chime.
+   * Deduplicated so identical states do not cause spam.
    */
   public async updateForegroundNotification(deviceName: string, isReconnecting: boolean): Promise<void> {
     if (Platform.OS !== 'android' || !this.isForegroundActive) return;
@@ -94,6 +102,13 @@ class BleForegroundServiceClass {
     const statusText = isReconnecting
       ? `Reconnecting to ${this.currentDeviceName}...`
       : `Connected to ${this.currentDeviceName} — 24/7 safety monitoring active`;
+
+    if (this.lastStatusText === statusText && this.lastReconnectingState === isReconnecting) {
+      // Deduplicated: avoid redundant notification posts
+      return;
+    }
+    this.lastStatusText = statusText;
+    this.lastReconnectingState = isReconnecting;
 
     // 1. Genuine native Android connectedDevice service update
     if (WSGForegroundService && typeof WSGForegroundService.updateStatus === 'function') {
@@ -105,7 +120,7 @@ class BleForegroundServiceClass {
       }
     }
 
-    // 2. Fallback via expo-notifications
+    // 2. Fallback via expo-notifications (strictly silent)
     try {
       await this.initChannel();
       const Notifications = require('expo-notifications');
@@ -117,6 +132,9 @@ class BleForegroundServiceClass {
           body: statusText,
           sticky: true,
           autoDismiss: false,
+          sound: null,
+          vibrate: [],
+          channelId: BleForegroundServiceClass.CHANNEL_ID,
           priority: Notifications.AndroidNotificationPriority.LOW,
           color: '#0EA5E9',
         },

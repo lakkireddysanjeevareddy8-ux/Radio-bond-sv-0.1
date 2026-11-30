@@ -1,11 +1,14 @@
-export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error' | 'reconnecting';
+export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error' | 'reconnecting' | 'checking';
 
 export type ConnectionManagerState =
+  | 'UNKNOWN'
+  | 'CHECKING'
   | 'IDLE'
   | 'SCANNING'
   | 'CONNECTING'
   | 'CONNECTED'
   | 'RECONNECTING'
+  | 'DISCONNECTED'
   | 'FAILED'
   | 'BLUETOOTH_OFF';
 
@@ -22,6 +25,10 @@ export interface ConnectedDeviceInfo {
   ssid?: string;
   rawDevice?: any;
   isEarbuds?: boolean;
+  logicalDeviceId?: string; // e.g. "WSG-000001" (distinct from BLE MAC)
+  macAddress?: string;      // Physical Bluetooth MAC address
+  isVerified?: boolean;     // True only after verified active handshake
+  lastVerifiedAt?: number;  // Timestamp of last active handshake / telemetry
 }
 
 export type ConnectionManagerListener = (

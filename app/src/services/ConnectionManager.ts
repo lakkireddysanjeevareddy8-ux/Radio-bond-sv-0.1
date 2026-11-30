@@ -42,10 +42,23 @@ class ConnectionManagerClass {
 
   /**
    * Calculates the exponential backoff delay in seconds:
-   * 1, 2, 4, 8, 16, 30, 30... (capped at 30s)
+   * Standard: 1, 2, 4, 8, 16, 30, 30... (capped at 30s)
+   * Progressive: 2, 5, 10, 30, 60 (capped at 60s)
    */
-  public getBackoffDelay(attempt: number): number {
+  public getBackoffDelay(attempt: number, mode: 'standard' | 'progressive' = 'standard'): number {
+    if (mode === 'progressive') {
+      const intervals = [2, 5, 10, 30, 60];
+      const idx = Math.min(intervals.length - 1, Math.max(0, attempt - 1));
+      return intervals[idx];
+    }
     return Math.min(30, Math.pow(2, Math.max(0, attempt - 1)));
+  }
+
+  /**
+   * Returns the progressive backoff delay (2s, 5s, 10s, 30s, 60s max).
+   */
+  public getSuggestedBackoffDelay(attempt: number): number {
+    return this.getBackoffDelay(attempt, 'progressive');
   }
 
   /**
@@ -81,22 +94,39 @@ class ConnectionManagerClass {
       console.warn('[ConnectionManager] Could not read last connected device:', e);
     }
 
-    // 3. Make ONE background reconnect attempt on startup if Bluetooth is ON and not manually disconnected
+    // 3. Make ONE quiet verification attempt on startup if Bluetooth is ON and not manually disconnected
     if (!this.isManualDisconnect && this.lastConnectedDevice?.id) {
       const target = this.lastConnectedDevice;
+      this.transitionTo('CHECKING', 'Startup: verifying device availability');
       BluetoothService.isBluetoothAvailable()
-        .then((btOn) => {
-          if (btOn && this.state === 'IDLE') {
-            logger.info('CONN_MGR', `Background startup reconnect to ${target.id}`);
-            this.connect(target, { isReconnect: true }).catch((err) => {
-              logger.info('CONN_MGR', `Startup background reconnect quiet exit: ${err.message}`);
-              if (this.state === 'RECONNECTING' || this.state === 'CONNECTING') {
-                this.transitionTo('IDLE', 'Startup background reconnect completed without connection');
-              }
-            });
+        .then(async (btOn) => {
+          if (!btOn) {
+            this.transitionTo('BLUETOOTH_OFF', 'Bluetooth is disabled');
+            return;
           }
+          if (this.state !== 'CHECKING') return;
+
+          logger.info('CONN_MGR', `Startup verification for ${target.id}`);
+          try {
+            const isAlive = await this.isDeviceConnected(target.id);
+            if (isAlive) {
+              const session = await this.executeConnect(target, { isReconnect: true });
+              this.activeSession = session;
+              this.transitionTo('CONNECTED', 'Verified existing BLE connection on cold boot');
+              return;
+            }
+          } catch {}
+
+          this.connect(target, { isReconnect: true }).catch((err) => {
+            logger.info('CONN_MGR', `Startup background connect note: ${err.message}`);
+            if (this.state === 'RECONNECTING' || this.state === 'CONNECTING' || this.state === 'CHECKING') {
+              this.transitionTo('DISCONNECTED', 'Device not reachable on startup');
+            }
+          });
         })
-        .catch(() => {});
+        .catch(() => {
+          this.transitionTo('DISCONNECTED', 'Bluetooth check failed');
+        });
     }
 
     // 4. Wire Bluetooth adapter state listener
@@ -138,16 +168,22 @@ class ConnectionManagerClass {
             if (session) {
               this.activeSession = session;
               BluetoothService.startDeviceEventMonitoring(session);
+              BluetoothService.sendCommand(session, { cmd: 'GET_STATUS' }).catch(() => {});
             }
+            return;
           } else {
             logger.warn('CONN_MGR', `Connection dropped while in background for ${activeDev.id}`);
             console.log('[ConnectionManager] Connection dropped while backgrounded: starting auto-reconnect');
             this.handleBleDisconnect(activeDev.id, 'Connection lost while backgrounded');
           }
-        } else if (this.state === 'FAILED') {
-          // Trigger one immediate retry on AppState 'active' when state is FAILED
+        } else if (this.state === 'CHECKING') {
+          const isAlive = await this.isDeviceConnected(activeDev.id);
+          if (isAlive) {
+            this.transitionTo('CONNECTED', 'Connection verified during CHECKING on resume');
+          }
+        } else if (this.state === 'FAILED' || this.state === 'DISCONNECTED') {
           if (!this.isManualDisconnect) {
-            logger.info('CONN_MGR', 'AppState active: triggering immediate retry from FAILED state');
+            logger.info('CONN_MGR', 'AppState active: triggering immediate retry from FAILED/DISCONNECTED state');
             this.cancelSlowRetryTimer();
             this.executeForegroundRetry('AppState active immediate retry');
           }
@@ -163,31 +199,17 @@ class ConnectionManagerClass {
             this.transitionTo('CONNECTED', 'Verified connection on foreground resume');
           }
         } else if (this.state === 'IDLE') {
-          // On app resume, restore connection through ConnectionManager if not manually disconnected
           if (!this.isManualDisconnect && this.lastConnectedDevice?.id) {
             const target = this.lastConnectedDevice;
             BluetoothService.isBluetoothAvailable().then((btOn) => {
               if (btOn && this.state === 'IDLE') {
-                logger.info('CONN_MGR', `AppState active: restoring connection to ${target.id}`);
+                logger.info('CONN_MGR', `AppState active: checking connection to ${target.id}`);
                 this.connect(target, { isReconnect: true }).catch((err) => {
                   logger.info('CONN_MGR', `Foreground resume reconnect note: ${err?.message}`);
                 });
               }
             }).catch(() => {});
           }
-        } else if (this.state === 'BLUETOOTH_OFF') {
-          BluetoothService.isBluetoothAvailable().then((btOn) => {
-            if (btOn && this.state === 'BLUETOOTH_OFF') {
-              const target = this.connectedDevice || this.lastConnectedDevice;
-              if (target?.id && !this.isManualDisconnect) {
-                logger.info('CONN_MGR', `AppState active: Bluetooth is on, auto-reconnecting to ${target.id}`);
-                this.reconnectAttempt = 0;
-                this.startAutoReconnect('AppState active Bluetooth recovery');
-              } else {
-                this.transitionTo('IDLE', 'Bluetooth turned on');
-              }
-            }
-          }).catch(() => {});
         }
       } else {
         // App backgrounded: pause slow retries
@@ -367,6 +389,8 @@ class ConnectionManagerClass {
       rawDevice: session.server,
       ssid: ('ssid' in device && device.ssid) ? device.ssid : undefined,
       ipAddress: ('ipAddress' in device && device.ipAddress) ? device.ipAddress : undefined,
+      isVerified: true,
+      lastVerifiedAt: Date.now(),
     };
 
     this.connectedDevice = connInfo;
@@ -522,10 +546,18 @@ class ConnectionManagerClass {
     const delaySec = this.getBackoffDelay(this.reconnectAttempt);
     const delayMs = delaySec * 1000;
 
-    this.transitionTo(
-      'RECONNECTING',
-      `Auto-reconnect attempt ${this.reconnectAttempt}/${this.MAX_RECONNECT_ATTEMPTS} in ${delaySec}s (trigger: ${triggerReason})`
-    );
+    // Deduplicate transitions: only transition if not already in RECONNECTING to avoid notification/sound churn
+    if (this.state !== 'RECONNECTING') {
+      this.transitionTo(
+        'RECONNECTING',
+        `Auto-reconnect attempt ${this.reconnectAttempt}/${this.MAX_RECONNECT_ATTEMPTS} in ${delaySec}s (trigger: ${triggerReason})`
+      );
+    } else {
+      logger.info(
+        'CONN_MGR',
+        `Silent auto-reconnect attempt ${this.reconnectAttempt}/${this.MAX_RECONNECT_ATTEMPTS} in ${delaySec}s (trigger: ${triggerReason})`
+      );
+    }
 
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
@@ -802,11 +834,13 @@ class ConnectionManagerClass {
     console.log(`[ConnectionManager] State transition: ${prevState} -> ${nextState} (reason: ${reason})`);
 
     // Map to useConnectionStore.status
-    let storeStatus: 'disconnected' | 'connecting' | 'connected' | 'error' | 'reconnecting' = 'disconnected';
+    let storeStatus: 'disconnected' | 'connecting' | 'connected' | 'error' | 'reconnecting' | 'checking' = 'disconnected';
     if (nextState === 'CONNECTED') {
       storeStatus = 'connected';
     } else if (nextState === 'CONNECTING' || nextState === 'SCANNING') {
       storeStatus = 'connecting';
+    } else if (nextState === 'CHECKING') {
+      storeStatus = 'checking';
     } else if (nextState === 'RECONNECTING') {
       storeStatus = 'reconnecting';
     } else if (nextState === 'FAILED') {
@@ -822,10 +856,13 @@ class ConnectionManagerClass {
       | 'CONNECTING'
       | 'RECONNECTING'
       | 'FAILED'
-      | 'BLUETOOTH_OFF' = 'DISCONNECTED';
+      | 'BLUETOOTH_OFF'
+      | 'CHECKING' = 'DISCONNECTED';
 
     if (nextState === 'CONNECTED') {
       btStatus = 'CONNECTED';
+    } else if (nextState === 'CHECKING') {
+      btStatus = 'CHECKING';
     } else if (nextState === 'CONNECTING') {
       btStatus = 'CONNECTING';
     } else if (nextState === 'RECONNECTING') {
@@ -851,7 +888,9 @@ class ConnectionManagerClass {
         this.connectedDevice?.name || this.lastConnectedDevice?.name || 'Washroom Guardian',
         true
       ).catch(() => {});
-    } else if (nextState === 'FAILED' || nextState === 'IDLE' || nextState === 'BLUETOOTH_OFF') {
+    } else if (nextState === 'CHECKING') {
+      // Non-intrusive checking: do not post notifications or tear down service
+    } else if (nextState === 'FAILED' || nextState === 'IDLE' || nextState === 'DISCONNECTED' || nextState === 'BLUETOOTH_OFF') {
       if (useAppStore.getState().wifiStatus !== 'CONNECTED') {
         useAppStore.getState().setIsOnline(false);
       }
@@ -861,7 +900,7 @@ class ConnectionManagerClass {
     useConnectionStore.setState({
       status: storeStatus as any,
       connectionManagerState: nextState,
-      connectedDevice: nextState === 'IDLE' ? null : this.connectedDevice,
+      connectedDevice: (nextState === 'IDLE' || nextState === 'DISCONNECTED' || nextState === 'FAILED') ? null : this.connectedDevice,
       lastError: nextState === 'FAILED' ? reason : null,
       lastConnectedDeviceId:
         this.lastConnectedDevice?.id || useConnectionStore.getState().lastConnectedDeviceId,
