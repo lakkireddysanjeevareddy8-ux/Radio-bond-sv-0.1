@@ -158,7 +158,7 @@ describe('Phase 2C Ingress Atomicity, Strict Reboot Disambiguation & Legacy Auth
     expect(outboxUpdates[0].status).toBe('sent');
   });
 
-  test('3. Migration 15 (integrating Phase 2C + 3A.1), pgTAP plan(44), SignInScreen no-auto-accept & CI workflow verification', () => {
+  test('3. Migration 15 (integrating Phase 2C + 3A.1), pgTAP plan(47), SignInScreen no-auto-accept & CI workflow verification', () => {
     const repoRoot = fs.existsSync(path.resolve(process.cwd(), 'docs/migrations/15_phase3a1_integrated_qualification.sql'))
       ? process.cwd()
       : path.resolve(process.cwd(), '..');
@@ -173,7 +173,7 @@ describe('Phase 2C Ingress Atomicity, Strict Reboot Disambiguation & Legacy Auth
     expect(m15).toContain('tc.contact_user_id IS NOT NULL');
     expect(m15).toContain('p_hardware_uptime_sec < v_existing.hardware_uptime_sec');
     expect(m15Rb).toContain('DROP FUNCTION IF EXISTS public.ingest_emergency_atomic');
-    expect(pgtap).toContain('SELECT plan(44);');
+    expect(pgtap).toContain('SELECT plan(47);');
     expect(ciYaml).toContain('actions/upload-artifact@v4');
     expect(ciYaml).toContain('v1.46.3');
     // SignInScreen must NOT auto-accept trusted_contacts solely on matching email

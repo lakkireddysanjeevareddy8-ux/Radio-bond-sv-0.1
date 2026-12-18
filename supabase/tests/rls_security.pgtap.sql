@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(44);
+SELECT plan(47);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');

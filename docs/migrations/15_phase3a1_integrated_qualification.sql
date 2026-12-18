@@ -390,7 +390,7 @@ BEGIN
         cancelled_at = p_now,
         updated_at = p_now
     WHERE related_invitation_id IN (SELECT id FROM expired_invites)
-      AND status IN ('queued', 'delayed');
+      AND status IN ('queued', 'delayed', 'processing');
 
     INSERT INTO public.device_caregiver_invitations (
         device_id, owner_user_id, invitee_email, token_sha256,
@@ -514,7 +514,7 @@ BEGIN
         cancelled_at = p_now,
         updated_at = p_now
     WHERE related_invitation_id = v_inv.id
-      AND status IN ('queued', 'delayed');
+      AND status IN ('queued', 'delayed', 'processing');
 
     v_idem := 'invite:' || v_inv.id::text || ':resend:' || v_next_count::text || ':' || floor(extract(epoch FROM p_now) * 1000)::bigint::text;
 
@@ -716,7 +716,7 @@ BEGIN
             cancelled_at = p_now,
             updated_at = p_now
         WHERE related_invitation_id = v_inv.id
-          AND status IN ('queued', 'delayed');
+          AND status IN ('queued', 'delayed', 'processing');
     END IF;
 
     IF v_eff_device_id IS NOT NULL THEN
