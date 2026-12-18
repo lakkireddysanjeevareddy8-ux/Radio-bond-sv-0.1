@@ -300,6 +300,27 @@ CREATE INDEX IF NOT EXISTS idx_email_webhook_unapplied
     ON public.email_webhook_events(provider_message_id, event_timestamp ASC)
     WHERE applied = false;
 
+-- Allow 'revoked' cleanly on legacy trusted_contacts during atomic revocation
+DO $$
+DECLARE
+    v_tc_con TEXT;
+BEGIN
+    SELECT c.conname INTO v_tc_con
+    FROM pg_constraint c
+    WHERE c.conrelid = 'public.trusted_contacts'::regclass
+      AND c.contype = 'c'
+      AND pg_get_constraintdef(c.oid) LIKE '%pending%accepted%';
+    IF v_tc_con IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE public.trusted_contacts DROP CONSTRAINT %I', v_tc_con);
+    END IF;
+END $$;
+
+ALTER TABLE public.trusted_contacts
+    DROP CONSTRAINT IF EXISTS trusted_contacts_status_v2_check,
+    ADD CONSTRAINT trusted_contacts_status_v2_check CHECK (
+        status IN ('pending', 'accepted', 'rejected', 'revoked')
+    );
+
 -- 4. Atomic Caregiver Invitation Creation + Prior Pending Cancellation + Outbox Enqueue
 CREATE OR REPLACE FUNCTION public.create_caregiver_invitation_atomic(
     p_owner_user_id UUID,

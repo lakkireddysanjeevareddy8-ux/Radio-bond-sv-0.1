@@ -120,7 +120,7 @@ SELECT throws_ok(
   'P0001', NULL, 'Owner B cannot transfer Owner A device ownership'
 );
 SELECT throws_ok(
-  $$ UPDATE public.devices SET owner_user_id = '22222222-2222-4222-8222-222222222222' WHERE id = 'WSG-PGTAP-B' $$,
+  $$ UPDATE public.devices SET owner_user_id = '11111111-1111-4111-8111-111111111111' WHERE id = 'WSG-PGTAP-B' $$,
   '42501', NULL, 'Direct REST owner_user_id column update blocked by trigger outside authorized RPC'
 );
 
@@ -199,16 +199,19 @@ SELECT throws_ok(
 );
 
 -- 9. Phase 2C: Unlinked Email Fallback Rejection & Atomic Ingress + Outbox + Strict Reboot Guard
+RESET ROLE;
+
 INSERT INTO public.devices (id, owner_user_id, name, device_name)
 VALUES ('WSG-PGTAP-2C', '11111111-1111-4111-8111-111111111111', 'Bath 2C', 'WSG-PGTAP-2C');
 
 INSERT INTO public.trusted_contacts (device_id, owner_user_id, contact_user_id, contact_email, status)
 VALUES ('WSG-PGTAP-2C', '11111111-1111-4111-8111-111111111111', NULL, 'unrelated@wsg.test', 'accepted');
 
-INSERT INTO public.notification_devices (user_id, push_token, is_active)
-VALUES ('11111111-1111-4111-8111-111111111111', 'ExponentPushToken[PGTAP_OWNER_A]', true)
+INSERT INTO public.notification_devices (user_id, platform, push_token, is_active)
+VALUES ('11111111-1111-4111-8111-111111111111', 'android', 'ExponentPushToken[PGTAP_OWNER_A]', true)
 ON CONFLICT (user_id, push_token) DO NOTHING;
 
+SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
 SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
 
