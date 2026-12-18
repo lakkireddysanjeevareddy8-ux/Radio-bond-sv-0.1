@@ -93,7 +93,16 @@ Deno.test('Deno runtime: authenticates device, isolates push failures safely int
   assertEquals(db.outbox.length, 1);
 
   // Duplicate retry returns duplicate: true with 1 persisted event row
-  const retryRes = await handleDeviceEmergencyIngress(req.clone(), {
+  const retryReq = new Request('http://localhost/functions/v1/device-emergency-ingress', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-device-id': 'WSG-DENO-1',
+      'x-device-token': 'deno-valid-device-token-1234567890',
+    },
+    body: JSON.stringify({ deviceId: 'WSG-DENO-1', eventId: 'DENO-EVT-1', timestamp: 25 }),
+  });
+  const retryRes = await handleDeviceEmergencyIngress(retryReq, {
     supabase: db.client,
     fetchFn: failingFetch as any,
     rateLimitMap: new Map(),

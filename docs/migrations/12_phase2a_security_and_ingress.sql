@@ -669,9 +669,9 @@ DROP POLICY IF EXISTS "Users can manage their own device_push_tokens" ON public.
 
 CREATE POLICY "Users can manage push tokens for accessible devices only"
     ON public.device_push_tokens FOR ALL TO authenticated
-    USING (user_id = auth.uid()::text)
+    USING (user_id::text = auth.uid()::text)
     WITH CHECK (
-        user_id = auth.uid()::text
+        user_id::text = auth.uid()::text
         AND (
             device_id IS NULL
             OR EXISTS (
