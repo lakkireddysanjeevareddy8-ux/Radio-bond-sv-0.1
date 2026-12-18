@@ -31,3 +31,21 @@ verify_jwt = true
 
 [functions.escalate-emergency]
 verify_jwt = true
+
+[functions.create-caregiver-invitation]
+verify_jwt = true
+
+[functions.resend-caregiver-invitation]
+verify_jwt = true
+
+[functions.accept-caregiver-invitation]
+verify_jwt = true
+
+[functions.revoke-caregiver-access]
+verify_jwt = true
+
+[functions.process-email-outbox]
+verify_jwt = false
+
+[functions.resend-webhook]
+verify_jwt = false

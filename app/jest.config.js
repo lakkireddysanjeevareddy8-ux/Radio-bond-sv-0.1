@@ -21,6 +21,8 @@ module.exports = {
         tsconfig: {
           esModuleInterop: true,
           allowSyntheticDefaultImports: true,
+          allowImportingTsExtensions: true,
+          noEmit: true,
           types: ['jest'],
         },
       },

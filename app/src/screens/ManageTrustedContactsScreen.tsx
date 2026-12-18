@@ -13,6 +13,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTrustedContactStore } from '../store/useTrustedContactStore';
 import { useDeviceStore } from '../store/useDeviceStore';
+import { CaregiverInvitationService } from '../services/CaregiverInvitationService';
+import { EmailDeliveryStatus } from '../types';
 import { colors, spacing, borderRadius, typography } from '../utils/theme';
 import {
   Users,
@@ -44,9 +46,13 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
 
   const {
     trustedContacts,
+    deviceInvitations,
     isLoading,
     loadContactsForDevice,
+    loadDeviceInvitations,
     inviteContact,
+    resendEmailInvitation,
+    revokeEmailInvitation,
     removeContact,
   } = useTrustedContactStore();
 
@@ -55,10 +61,60 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
   const [nameInput, setNameInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [resendingId, setResendingId] = useState<string | null>(null);
+  const [codeInput, setCodeInput] = useState('');
+  const [acceptingCode, setAcceptingCode] = useState(false);
 
   useEffect(() => {
     loadContactsForDevice(deviceId);
-  }, [deviceId]);
+    if (!isReadOnlyViewer) {
+      loadDeviceInvitations(deviceId);
+    }
+  }, [deviceId, isReadOnlyViewer]);
+
+  const formatDeliveryLabel = (status: EmailDeliveryStatus): { label: string; color: string; bg: string } => {
+    switch (status) {
+      case 'delivered':
+        return { label: 'Email Delivered', color: '#059669', bg: '#ECFDF5' };
+      case 'provider_accepted':
+        return { label: 'Sent by Provider', color: '#0284C7', bg: '#F0F9FF' };
+      case 'delayed':
+        return { label: 'Email Delayed', color: '#D97706', bg: '#FFFBEB' };
+      case 'bounced':
+        return { label: 'Email Bounced', color: '#DC2626', bg: '#FEF2F2' };
+      case 'failed':
+        return { label: 'Delivery Failed', color: '#DC2626', bg: '#FEF2F2' };
+      case 'expired':
+        return { label: 'Email Expired', color: '#64748B', bg: '#F1F5F9' };
+      default:
+        return { label: 'Email Queued', color: '#475569', bg: '#F1F5F9' };
+    }
+  };
+
+  const handleResendEmail = async (invitationId: string, inviteeEmail: string) => {
+    setResendingId(invitationId);
+    const res = await resendEmailInvitation(deviceId, invitationId);
+    setResendingId(null);
+    if (res.success) {
+      Alert.alert('Invitation Resent', `A fresh 24-hour invitation email has been queued for ${inviteeEmail}.`);
+    } else {
+      Alert.alert('Cannot Resend Yet', res.error || 'Please wait for the resend cooldown before trying again.');
+    }
+  };
+
+  const handleAcceptByCode = async () => {
+    if (!codeInput.trim()) return;
+    setAcceptingCode(true);
+    const res = await CaregiverInvitationService.acceptInvitationByToken(codeInput.trim());
+    setAcceptingCode(false);
+    if (res.success) {
+      setCodeInput('');
+      await useDeviceStore.getState().loadSharedDevices();
+      Alert.alert('Caregiver Access Active', `You are now linked to ${res.deviceName || 'this WSG-01 device'} without Bluetooth pairing.`);
+    } else {
+      Alert.alert('Invitation Error', res.error || 'Could not accept invitation code.');
+    }
+  };
 
   const handleSendInvite = async () => {
     if (!emailInput.trim()) {
@@ -157,6 +213,94 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
             <Text style={styles.inviteButtonText}>Invite Caregiver or Family Member</Text>
           </TouchableOpacity>
         )}
+
+        {/* Owner Delivery Monitoring & Resend Section */}
+        {!isReadOnlyViewer && deviceInvitations.length > 0 && (
+          <View style={{ marginBottom: spacing.lg }}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>
+                Email Invitations & Delivery ({deviceInvitations.length})
+              </Text>
+            </View>
+            <View style={styles.contactList}>
+              {deviceInvitations.map((inv) => {
+                const deliveryMeta = formatDeliveryLabel(inv.emailDeliveryStatus);
+                const cooldownActive = Boolean(inv.cooldownUntil && Date.parse(inv.cooldownUntil) > Date.now());
+                const canResend = inv.invitationStatus === 'pending' || inv.invitationStatus === 'expired';
+                return (
+                  <View key={inv.invitationId} style={styles.contactCard}>
+                    <View style={styles.contactHeader}>
+                      <View style={styles.contactInfo}>
+                        <Text style={styles.contactName}>{inv.displayName || inv.inviteeEmail}</Text>
+                        <Text style={styles.contactEmail}>{inv.inviteeEmail}</Text>
+                      </View>
+                      <View style={[styles.badgePending, { backgroundColor: deliveryMeta.bg }]}>
+                        <Text style={[styles.badgePendingText, { color: deliveryMeta.color }]}>
+                          {deliveryMeta.label}
+                        </Text>
+                      </View>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
+                      <Text style={{ fontSize: 12, color: '#64748B', fontWeight: '600' }}>
+                        Invite Status: {inv.invitationStatus.toUpperCase()}
+                      </Text>
+                      {inv.emailErrorSummary ? (
+                        <Text style={{ fontSize: 11, color: '#DC2626', flexShrink: 1, marginLeft: 8 }} numberOfLines={1}>
+                          {inv.emailErrorSummary}
+                        </Text>
+                      ) : null}
+                    </View>
+                    <View style={[styles.cardActions, { gap: 10, marginTop: 10 }]}>
+                      {canResend && (
+                        <TouchableOpacity
+                          style={[styles.removeBtn, { backgroundColor: cooldownActive ? '#E2E8F0' : '#EFF6FF', borderColor: '#BFDBFE', borderWidth: 1 }]}
+                          onPress={() => handleResendEmail(inv.invitationId, inv.inviteeEmail)}
+                          disabled={resendingId === inv.invitationId}
+                        >
+                          <Send size={13} color={cooldownActive ? '#64748B' : '#2563EB'} />
+                          <Text style={[styles.removeBtnText, { color: cooldownActive ? '#64748B' : '#2563EB' }]}>
+                            {resendingId === inv.invitationId ? 'Sending...' : cooldownActive ? 'Cooldown Active' : 'Resend Email'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      {inv.invitationStatus === 'pending' && (
+                        <TouchableOpacity
+                          style={styles.removeBtn}
+                          onPress={() => revokeEmailInvitation(deviceId, inv.invitationId)}
+                        >
+                          <Trash2 size={14} color="#EF4444" />
+                          <Text style={styles.removeBtnText}>Revoke</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        )}
+
+        {/* Caregiver Invitation Code Redemption */}
+        <View style={[styles.infoCard, { flexDirection: 'column', backgroundColor: '#FFFFFF', borderColor: '#E2E8F0' }]}>
+          <Text style={[styles.inputLabel, { marginBottom: 4 }]}>Received an invitation email? Paste code to join:</Text>
+          <View style={{ flexDirection: 'row', gap: 8, width: '100%' }}>
+            <TextInput
+              style={[styles.textInput, { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, height: 40, backgroundColor: '#F8FAFC' }]}
+              placeholder="Paste single-use invite token"
+              placeholderTextColor="#94A3B8"
+              value={codeInput}
+              onChangeText={setCodeInput}
+              autoCapitalize="none"
+            />
+            <TouchableOpacity
+              style={[styles.modalSendBtn, { height: 40, justifyContent: 'center' }, acceptingCode && styles.modalSendBtnDisabled]}
+              onPress={handleAcceptByCode}
+              disabled={acceptingCode}
+            >
+              <Text style={styles.modalSendText}>{acceptingCode ? 'Joining...' : 'Accept'}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
 
         {/* Contact List Section */}
         <View style={styles.sectionHeaderRow}>

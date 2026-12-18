@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, ActivityIndicator, StyleSheet } from 'react-native';
+import { View, ActivityIndicator, StyleSheet, Linking, Alert } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -7,6 +7,9 @@ import { useAppStore } from '../store/useAppStore';
 import { useConnectionStore } from '../store/useConnectionStore';
 import { ConnectionManager } from '../services/ConnectionManager';
 import { PermissionService } from '../services/PermissionService';
+import { CaregiverInvitationService, extractInviteTokenFromUrl } from '../services/CaregiverInvitationService';
+import { supabase } from '../services/supabaseClient';
+import { useDeviceStore } from '../store/useDeviceStore';
 import { AnimatedBottomTabBar } from './AnimatedTabBar';
 import { DashboardScreen } from '../screens/DashboardScreen';
 import { DevicesScreen } from '../screens/DevicesScreen';
@@ -123,6 +126,40 @@ export const AppNavigator = () => {
       isMounted = false;
     };
   }, [initAppStore, setHasCompletedSafetyOnboarding]);
+
+  // Handle single-use caregiver invitation deep links (wsg01://invite?token=...)
+  useEffect(() => {
+    const handleInviteDeepLink = async (url: string | null) => {
+      const token = url ? extractInviteTokenFromUrl(url) : null;
+      if (!token) return;
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) {
+          await CaregiverInvitationService.storePendingInviteToken(token);
+          Alert.alert(
+            'Sign In to Accept Invitation',
+            'Please sign in or create an account with the invited email address to activate caregiver access.'
+          );
+          return;
+        }
+        const res = await CaregiverInvitationService.acceptInvitationByToken(token);
+        if (res.success) {
+          await useDeviceStore.getState().loadSharedDevices();
+          Alert.alert('Caregiver Access Activated', `You now have access to alerts from ${res.deviceName || 'the shared WSG-01 device'}.`);
+        } else {
+          Alert.alert('Invitation Cannot Be Accepted', res.error || 'This invitation link is invalid or expired.');
+        }
+      } catch {}
+    };
+
+    Linking.getInitialURL().then(handleInviteDeepLink).catch(() => {});
+    const sub = Linking.addEventListener('url', (ev) => {
+      handleInviteDeepLink(ev.url);
+    });
+    return () => {
+      sub.remove();
+    };
+  }, []);
 
   if (isInitializing) {
     return (

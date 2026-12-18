@@ -36,6 +36,12 @@ jobs:
       - run: deno check supabase/functions/device-emergency-ingress/index.ts
       - run: deno check supabase/functions/emergency-push-dispatch/index.ts
       - run: deno check supabase/functions/escalate-emergency/index.ts
+      - run: deno check supabase/functions/create-caregiver-invitation/index.ts
+      - run: deno check supabase/functions/resend-caregiver-invitation/index.ts
+      - run: deno check supabase/functions/accept-caregiver-invitation/index.ts
+      - run: deno check supabase/functions/revoke-caregiver-access/index.ts
+      - run: deno check supabase/functions/process-email-outbox/index.ts
+      - run: deno check supabase/functions/resend-webhook/index.ts
       - run: deno test --allow-env --allow-net supabase/functions/device-emergency-ingress/index.test.ts
 
   real-supabase-db-and-integration:

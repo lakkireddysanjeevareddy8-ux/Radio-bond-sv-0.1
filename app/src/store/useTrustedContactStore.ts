@@ -1,15 +1,20 @@
 import { create } from 'zustand';
-import { TrustedContact } from '../types';
+import { DeviceCaregiverInvitationSummary, TrustedContact } from '../types';
 import { supabase } from '../services/supabaseClient';
+import { CaregiverInvitationService } from '../services/CaregiverInvitationService';
 import { storage } from '../utils/storage';
 
 interface TrustedContactStoreState {
   trustedContacts: TrustedContact[];
+  deviceInvitations: DeviceCaregiverInvitationSummary[];
   isLoading: boolean;
   error: string | null;
 
   loadContactsForDevice: (deviceId: string) => Promise<void>;
-  inviteContact: (deviceId: string, email: string, name?: string) => Promise<{ success: boolean; error?: string }>;
+  loadDeviceInvitations: (deviceId: string) => Promise<void>;
+  inviteContact: (deviceId: string, email: string, name?: string) => Promise<{ success: boolean; error?: string; emailDeliveryStatus?: string }>;
+  resendEmailInvitation: (deviceId: string, invitationId: string) => Promise<{ success: boolean; error?: string; retryAfterSeconds?: number; emailDeliveryStatus?: string }>;
+  revokeEmailInvitation: (deviceId: string, invitationId: string) => Promise<{ success: boolean; error?: string }>;
   removeContact: (contactId: string) => Promise<{ success: boolean; error?: string }>;
   acceptInvite: (contactId: string) => Promise<{ success: boolean; error?: string }>;
 }
@@ -18,8 +23,17 @@ const STORAGE_KEY_PREFIX = 'wsg_trusted_contacts_';
 
 export const useTrustedContactStore = create<TrustedContactStoreState>((set, get) => ({
   trustedContacts: [],
+  deviceInvitations: [],
   isLoading: false,
   error: null,
+
+  loadDeviceInvitations: async (deviceId: string) => {
+    if (!deviceId) return;
+    const { data, error } = await CaregiverInvitationService.getOwnerDeviceInvitations(deviceId);
+    if (!error) {
+      set({ deviceInvitations: data });
+    }
+  },
 
   loadContactsForDevice: async (deviceId: string) => {
     if (!deviceId) return;
@@ -72,6 +86,25 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
       if (!user?.id) {
         return { success: false, error: 'Authentication required to invite trusted contacts.' };
       }
+
+      // Prefer server-side tokenized email invitation (Resend + outbox + 24h expiry) when Edge Functions are active
+      if (typeof (supabase as any).functions?.invoke === 'function') {
+        const emailRes = await CaregiverInvitationService.sendDeviceInvitation({
+          deviceId,
+          email: cleanEmail,
+          displayName: name?.trim(),
+          role: 'responder',
+        });
+        if (!emailRes.success) {
+          return { success: false, error: emailRes.error || 'Could not queue caregiver invitation email.' };
+        }
+        await get().loadDeviceInvitations(deviceId);
+        return {
+          success: true,
+          emailDeliveryStatus: emailRes.emailDeliveryStatus,
+        };
+      }
+
       const ownerId = user.id;
 
       const newRecord = {
@@ -111,6 +144,23 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
     } catch (err: any) {
       return { success: false, error: err.message || 'Failed to send invite' };
     }
+  },
+
+  resendEmailInvitation: async (deviceId: string, invitationId: string) => {
+    const res = await CaregiverInvitationService.resendDeviceInvitation(invitationId);
+    if (res.success) {
+      await get().loadDeviceInvitations(deviceId);
+    }
+    return res;
+  },
+
+  revokeEmailInvitation: async (deviceId: string, invitationId: string) => {
+    const res = await CaregiverInvitationService.revokeDeviceInvitation({ deviceId, invitationId });
+    if (res.success) {
+      await get().loadDeviceInvitations(deviceId);
+      await get().loadContactsForDevice(deviceId);
+    }
+    return res;
   },
 
   removeContact: async (contactId: string) => {

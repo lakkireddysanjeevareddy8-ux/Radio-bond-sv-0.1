@@ -257,6 +257,35 @@ export interface TrustedContact {
   updatedAt?: string;
 }
 
+export type EmailDeliveryStatus =
+  | 'queued'
+  | 'processing'
+  | 'provider_accepted'
+  | 'delivered'
+  | 'delayed'
+  | 'bounced'
+  | 'failed'
+  | 'expired'
+  | 'not_queued';
+
+export interface DeviceCaregiverInvitationSummary {
+  invitationId: string;
+  deviceId: string;
+  inviteeEmail: string;
+  displayName?: string | null;
+  relationship?: string;
+  role: 'viewer' | 'responder';
+  invitationStatus: 'pending' | 'accepted' | 'revoked' | 'expired';
+  expiresAt: string;
+  createdAt: string;
+  lastSentAt?: string | null;
+  cooldownUntil?: string | null;
+  resendCount: number;
+  emailDeliveryStatus: EmailDeliveryStatus;
+  emailDeliveryUpdatedAt?: string | null;
+  emailErrorSummary?: string | null;
+}
+
 // Feature 2: Daily Check-in & Wellness Visits
 export type VisitOutcome = 'NORMAL' | 'EMERGENCY' | 'FALSE_ALARM';
 

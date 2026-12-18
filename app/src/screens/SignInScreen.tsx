@@ -16,6 +16,7 @@ import { colors, spacing, borderRadius } from '../utils/theme';
 import { supabase } from '../services/supabaseClient';
 import { useAppStore } from '../store/useAppStore';
 import { useDeviceStore } from '../store/useDeviceStore';
+import { CaregiverInvitationService } from '../services/CaregiverInvitationService';
 
 interface SignInScreenProps {
   onSuccess?: () => void;
@@ -108,6 +109,11 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
         if (verifiedSession) {
           setUser(verifiedSession.user);
           setSession(verifiedSession);
+
+          // Auto-redeem any pending single-use email invitation opened prior to sign-in, then refresh shared devices
+          try {
+            await CaregiverInvitationService.consumePendingInviteAfterAuth();
+          } catch {}
 
           // Auto-link ONLY pending caregiver invitations for this verified email
           if (verifiedSession.user?.email) {
