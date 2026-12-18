@@ -1,9 +1,17 @@
 -- ============================================================================
--- WSG-01 CI FRESH-INSTALL BOOTSTRAP SCHEMA
--- Captures base tables from docs/supabase_schema.sql (lines 1-235) with the
--- historical manually-added columns (devices.owner_user_id, devices.room,
--- devices.updated_at, device_push_tokens.user_id UUID) so migrations 01-13
--- can run sequentially against an empty database without rewriting 01-11.
+-- WSG-01 CI FRESH-INSTALL BOOTSTRAP SCHEMA (WITH PROTOTYPE MANUAL PREREQS)
+-- Captures base tables from docs/supabase_schema.sql (lines 1-235) PLUS the
+-- four historical Dashboard-added columns/types that existed in early setups
+-- prior to migration versioning:
+--   1. devices.owner_user_id UUID REFERENCES auth.users(id)
+--   2. devices.room TEXT DEFAULT 'Washroom'
+--   3. devices.updated_at TIMESTAMPTZ DEFAULT now()
+--   4. device_push_tokens.user_id UUID REFERENCES auth.users(id)
+--      (raw docs/supabase_schema.sql declared user_id TEXT, which causes
+--      uuid = text operator errors in 10_harden_rls_security.sql line 113).
+-- Transparency note (Phase 2C): Raw docs/supabase_schema.sql + 01..10 CANNOT
+-- succeed on an empty database without those four prerequisites. Do NOT treat
+-- this CI bootstrap as hiding that gap; see Phase_2C/MIGRATION_EXECUTION_REPORT.md.
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS public.devices (

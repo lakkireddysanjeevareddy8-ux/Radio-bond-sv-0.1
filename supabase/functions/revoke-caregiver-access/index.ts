@@ -70,55 +70,82 @@ export async function handleRevokeCaregiverAccess(
       return jsonResponse({ error: 'MISSING_TARGET', message: 'Provide invitationId or deviceId+caregiverUserId' }, 400);
     }
 
-    if (invitationId) {
-      const { data: inv } = await supabase
-        .from('device_caregiver_invitations')
-        .select('*')
-        .eq('id', invitationId)
-        .maybeSingle();
+    let usedAtomicRpc = false;
+    if (typeof supabase.rpc === 'function') {
+      const { data: atomicRes, error: atomicErr } = await supabase.rpc('revoke_caregiver_access_atomic', {
+        p_owner_user_id: caller.id,
+        p_invitation_id: invitationId || null,
+        p_device_id: deviceId || null,
+        p_caregiver_user_id: caregiverUserId || null,
+        p_now: nowIso,
+      });
 
-      if (!inv) return jsonResponse({ error: 'NOT_FOUND' }, 404);
-      if (inv.owner_user_id !== caller.id) return jsonResponse({ error: 'FORBIDDEN' }, 403);
-
-      deviceId = deviceId || inv.device_id;
-      caregiverUserId = caregiverUserId || inv.accepted_user_id || inv.consumed_by || '';
-
-      await supabase
-        .from('device_caregiver_invitations')
-        .update({ status: 'revoked', revoked_at: nowIso, revoked_by: caller.id })
-        .eq('id', inv.id);
-
-      await supabase
-        .from('email_outbox')
-        .update({ status: 'expired', protected_token_payload: null, updated_at: nowIso })
-        .eq('related_invitation_id', inv.id)
-        .in('status', ['queued', 'delayed']);
+      if (!atomicErr && atomicRes) {
+        usedAtomicRpc = true;
+        if (atomicRes.error) {
+          return jsonResponse({ error: String(atomicRes.error) }, Number(atomicRes.status_code || 400));
+        }
+        deviceId = String(atomicRes.device_id || deviceId || '');
+        caregiverUserId = String(atomicRes.caregiver_user_id || caregiverUserId || '');
+      } else if (atomicErr && (!deps.supabase || !/Unknown RPC|does not exist/i.test(String(atomicErr.message || '')))) {
+        return jsonResponse({ error: 'REVOKE_FAILED' }, 500);
+      }
     }
 
-    if (deviceId) {
-      const { data: dev } = await supabase
-        .from('devices')
-        .select('id, owner_user_id')
-        .eq('id', deviceId)
-        .maybeSingle();
+    if (!usedAtomicRpc) {
+      if (!deps.supabase) {
+        return jsonResponse({ error: 'ATOMIC_RPC_REQUIRED' }, 500);
+      }
+      if (invitationId) {
+        const { data: inv } = await supabase
+          .from('device_caregiver_invitations')
+          .select('*')
+          .eq('id', invitationId)
+          .maybeSingle();
 
-      if (!dev || dev.owner_user_id !== caller.id) {
-        return jsonResponse({ error: 'FORBIDDEN' }, 403);
+        if (!inv) return jsonResponse({ error: 'NOT_FOUND' }, 404);
+        if (inv.owner_user_id !== caller.id) return jsonResponse({ error: 'FORBIDDEN' }, 403);
+
+        deviceId = deviceId || inv.device_id;
+        caregiverUserId = caregiverUserId || inv.accepted_user_id || inv.consumed_by || '';
+
+        await supabase
+          .from('device_caregiver_invitations')
+          .update({ status: 'revoked', revoked_at: nowIso, revoked_by: caller.id })
+          .eq('id', inv.id);
+
+        await supabase
+          .from('email_outbox')
+          .update({ status: 'cancelled', protected_token_payload: null, cancelled_at: nowIso, updated_at: nowIso })
+          .eq('related_invitation_id', inv.id)
+          .in('status', ['queued', 'delayed']);
       }
 
-      if (caregiverUserId) {
-        await supabase
-          .from('device_caregivers')
-          .update({ status: 'revoked', revoked_at: nowIso, revoked_by: caller.id, updated_at: nowIso })
-          .eq('device_id', deviceId)
-          .eq('caregiver_user_id', caregiverUserId)
-          .eq('owner_user_id', caller.id);
+      if (deviceId) {
+        const { data: dev } = await supabase
+          .from('devices')
+          .select('id, owner_user_id')
+          .eq('id', deviceId)
+          .maybeSingle();
 
-        await supabase
-          .from('device_push_tokens')
-          .update({ active: false, updated_at: nowIso })
-          .eq('device_id', deviceId)
-          .eq('user_id', caregiverUserId);
+        if (!dev || dev.owner_user_id !== caller.id) {
+          return jsonResponse({ error: 'FORBIDDEN' }, 403);
+        }
+
+        if (caregiverUserId) {
+          await supabase
+            .from('device_caregivers')
+            .update({ status: 'revoked', revoked_at: nowIso, revoked_by: caller.id, updated_at: nowIso })
+            .eq('device_id', deviceId)
+            .eq('caregiver_user_id', caregiverUserId)
+            .eq('owner_user_id', caller.id);
+
+          await supabase
+            .from('device_push_tokens')
+            .update({ active: false, updated_at: nowIso })
+            .eq('device_id', deviceId)
+            .eq('user_id', caregiverUserId);
+        }
       }
     }
 

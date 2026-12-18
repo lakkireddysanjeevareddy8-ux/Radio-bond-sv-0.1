@@ -271,6 +271,7 @@ export async function handleEmergencyPushDispatch(
         }
       } catch {}
 
+      // Require explicit bound contact_user_id on legacy trusted_contacts
       const { data: legacyContacts } = await supabase
         .from('trusted_contacts')
         .select('contact_user_id')

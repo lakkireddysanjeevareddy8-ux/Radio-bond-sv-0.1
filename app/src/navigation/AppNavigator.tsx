@@ -127,7 +127,7 @@ export const AppNavigator = () => {
     };
   }, [initAppStore, setHasCompletedSafetyOnboarding]);
 
-  // Handle single-use caregiver invitation deep links (wsg01://invite?token=...)
+  // Handle single-use caregiver invitation deep links (wsg01://invite?token=... or verified https App Links)
   useEffect(() => {
     const handleInviteDeepLink = async (url: string | null) => {
       const token = url ? extractInviteTokenFromUrl(url) : null;
@@ -138,17 +138,41 @@ export const AppNavigator = () => {
           await CaregiverInvitationService.storePendingInviteToken(token);
           Alert.alert(
             'Sign In to Accept Invitation',
-            'Please sign in or create an account with the invited email address to activate caregiver access.'
+            'Please sign in or create an account with the invited verified email address, then explicitly confirm acceptance.'
           );
           return;
         }
-        const res = await CaregiverInvitationService.acceptInvitationByToken(token);
-        if (res.success) {
-          await useDeviceStore.getState().loadSharedDevices();
-          Alert.alert('Caregiver Access Activated', `You now have access to alerts from ${res.deviceName || 'the shared WSG-01 device'}.`);
-        } else {
-          Alert.alert('Invitation Cannot Be Accepted', res.error || 'This invitation link is invalid or expired.');
-        }
+        Alert.alert(
+          'Accept Caregiver Invitation?',
+          `Confirm granting WSG-01 caregiver alert access to ${user.email || 'your signed-in account'}. If this is the wrong account, Decline and sign in with the invited email.`,
+          [
+            {
+              text: 'Decline',
+              style: 'cancel',
+              onPress: () => {
+                CaregiverInvitationService.clearPendingInviteToken().catch(() => {});
+              },
+            },
+            {
+              text: 'Accept Access',
+              onPress: async () => {
+                const res = await CaregiverInvitationService.acceptInvitationByToken(token);
+                if (res.success) {
+                  await useDeviceStore.getState().loadSharedDevices();
+                  Alert.alert(
+                    'Caregiver Access Activated',
+                    `You now have access to alerts from ${res.deviceName || 'the shared WSG-01 device'}.`
+                  );
+                } else {
+                  Alert.alert(
+                    'Invitation Cannot Be Accepted',
+                    res.error || 'This invitation link is invalid, revoked, or issued for another email.'
+                  );
+                }
+              },
+            },
+          ]
+        );
       } catch {}
     };
 

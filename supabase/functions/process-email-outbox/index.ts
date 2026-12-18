@@ -79,10 +79,25 @@ export async function handleProcessEmailOutbox(
     const workerId = String(body.workerId || `outbox-${Date.now()}`).slice(0, 64);
     const limit = Math.max(1, Math.min(Number(body.limit || 20), 50));
 
-    const { data: claimedJobs, error: claimErr } = await supabase.rpc('claim_email_outbox_jobs', {
+    let claimedJobs: any = null;
+    let claimErr: any = null;
+    const v2Res = await supabase.rpc('claim_email_outbox_jobs_v2', {
       p_worker_id: workerId,
       p_limit: limit,
+      p_lease_seconds: 300,
+      p_idempotency_retention_seconds: 86400,
     });
+    if (v2Res.error && deps.supabase && /Unknown RPC|does not exist/i.test(String(v2Res.error.message || ''))) {
+      const v1Res = await supabase.rpc('claim_email_outbox_jobs', {
+        p_worker_id: workerId,
+        p_limit: limit,
+      });
+      claimedJobs = v1Res.data;
+      claimErr = v1Res.error;
+    } else {
+      claimedJobs = v2Res.data;
+      claimErr = v2Res.error;
+    }
 
     if (claimErr) {
       return jsonResponse({ error: 'CLAIM_FAILED' }, 500);
@@ -96,6 +111,7 @@ export async function handleProcessEmailOutbox(
       replyToAddress: deps.replyToAddress || getEnv('RESEND_REPLY_TO_EMAIL') || undefined,
       appDeepLinkBase: deps.deepLinkBase || getEnv('WSG_INVITE_DEEP_LINK_BASE') || 'wsg01://invite',
       tokenEncryptionKey: deps.tokenEncryptionKey ?? getEnv('EMAIL_TOKEN_ENCRYPTION_KEY'),
+      allowMockFallback: Boolean(deps.supabase),
       nowMs: deps.nowMs,
     });
 

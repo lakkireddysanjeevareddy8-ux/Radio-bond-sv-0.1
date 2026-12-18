@@ -209,7 +209,7 @@ class SimulatedMigration12Database {
         },
       },
       rpc: async (fnName: string, args: Record<string, any> = {}) => {
-        if (role === 'anon' || !uid) {
+        if (role !== 'service_role' && (role === 'anon' || !uid)) {
           return { data: null, error: { message: 'UNAUTHORIZED: Authentication required' } };
         }
         if (fnName === 'upsert_device_secret') {

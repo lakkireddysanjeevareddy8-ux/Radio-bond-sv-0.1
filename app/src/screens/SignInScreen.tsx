@@ -9,6 +9,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  Alert,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Mail, KeyRound, ArrowRight, ArrowLeft, CheckCircle2, AlertCircle, RefreshCw, Shield } from 'lucide-react-native';
@@ -110,31 +111,43 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
           setUser(verifiedSession.user);
           setSession(verifiedSession);
 
-          // Auto-redeem any pending single-use email invitation opened prior to sign-in, then refresh shared devices
+          // Load pre-authorized shared devices ONLY (never auto-accept pending trusted_contacts by matching email).
+          // If a pending single-use deep-link token exists, require explicit confirmation before consumption.
           try {
-            await CaregiverInvitationService.consumePendingInviteAfterAuth();
+            const pendingToken = await CaregiverInvitationService.getPendingInviteToken();
+            if (pendingToken) {
+              Alert.alert(
+                'Confirm Caregiver Invitation',
+                `Accept caregiver access using your verified account (${verifiedSession.user?.email || 'signed-in user'})?`,
+                [
+                  {
+                    text: 'Not Now',
+                    style: 'cancel',
+                    onPress: () => {
+                      CaregiverInvitationService.clearPendingInviteToken().catch(() => {});
+                    },
+                  },
+                  {
+                    text: 'Accept Access',
+                    onPress: async () => {
+                      const res = await CaregiverInvitationService.acceptInvitationByToken(pendingToken);
+                      if (res.success) {
+                        await useDeviceStore.getState().loadSharedDevices();
+                      } else {
+                        Alert.alert('Invitation Rejected', res.error || 'Could not accept invitation.');
+                      }
+                    },
+                  },
+                ]
+              );
+            }
           } catch {}
 
-          // Auto-link ONLY pending caregiver invitations for this verified email
           if (verifiedSession.user?.email) {
             try {
-              const { error: linkErr } = await supabase
-                .from('trusted_contacts')
-                .update({
-                  contact_user_id: verifiedSession.user.id,
-                  status: 'accepted',
-                  updated_at: new Date().toISOString(),
-                })
-                .eq('contact_email', verifiedSession.user.email.toLowerCase().trim())
-                .eq('status', 'pending');
-
-              if (linkErr) {
-                console.warn('[SignIn] Could not link pending caregiver invite:', linkErr.message);
-              }
-
               await useDeviceStore.getState().loadSharedDevices();
             } catch (linkErr) {
-              console.warn('[SignIn] Could not link caregiver invite:', linkErr);
+              console.warn('[SignIn] Could not load shared devices:', linkErr);
             }
           }
 

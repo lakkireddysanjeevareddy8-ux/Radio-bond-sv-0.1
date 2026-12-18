@@ -174,9 +174,11 @@ export async function verifyResendWebhookSignature(
     return { valid: false, reason: 'Webhook timestamp outside allowed replay window' };
   }
 
-  const secretPart = signingSecret.startsWith('whsec_')
-    ? signingSecret.slice('whsec_'.length)
-    : signingSecret;
+  const secretPart = (
+    signingSecret.startsWith('whsec_')
+      ? signingSecret.slice('whsec_'.length)
+      : signingSecret
+  ).trim();
 
   let secretBytes: Uint8Array;
   try {
@@ -210,7 +212,10 @@ export async function verifyResendWebhookSignature(
   // Svix header can list space-delimited "v1,<sig> v1,<sig2>"
   const candidates = svixSignature.trim().split(/\s+/);
   for (const item of candidates) {
-    const [version, sig] = item.split(',');
+    const commaIdx = item.indexOf(',');
+    if (commaIdx <= 0) continue;
+    const version = item.slice(0, commaIdx);
+    const sig = item.slice(commaIdx + 1);
     if (version === 'v1' && sig && timingSafeEqual(sig, expectedB64)) {
       return { valid: true, timestampSec: tsSec };
     }

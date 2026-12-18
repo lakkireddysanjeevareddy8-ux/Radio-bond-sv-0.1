@@ -563,12 +563,16 @@ export async function handleDeviceEmergencyIngress(
     if (existingEvent) {
       const priorReceivedMs = Date.parse(existingEvent.server_received_at || existingEvent.detected_at || '');
       const isClosedPriorEvent = ['resolved', 'cancelled'].includes(String(existingEvent.status || '').toLowerCase());
+      // Strict monotonic reset requirement: incoming uptime MUST have rolled backwards (< prior uptime)
+      // AND >= 60s must have elapsed since prior event. Retrying an already-resolved event with matching
+      // uptime (e.g., 120s == 120s) is ALWAYS treated as an idempotent duplicate (never creates a new alarm!).
       const isHardwareRebootCollision =
         Boolean(rawExternalId) &&
         isClosedPriorEvent &&
         tsResult.ok &&
         tsResult.hardwareUptimeSec !== null &&
         existingEvent.hardware_uptime_sec !== null &&
+        tsResult.hardwareUptimeSec < existingEvent.hardware_uptime_sec &&
         Number.isFinite(priorReceivedMs) &&
         nowMs - priorReceivedMs > 60_000;
 
@@ -578,6 +582,7 @@ export async function handleDeviceEmergencyIngress(
             status: 'OK',
             success: true,
             duplicate: true,
+            alreadyClosed: isClosedPriorEvent,
             eventId: existingEvent.id,
             externalEventId: existingEvent.external_event_id || externalEventId,
             deviceId,
@@ -646,223 +651,298 @@ export async function handleDeviceEmergencyIngress(
     ).slice(0, 64);
     const severity = normalizeSeverity(body.severity);
     const source = normalizeSource(body.source, trigger, isTest);
-    const internalEventUuid = uuidFn();
-
-    // 4. Persist Event Idempotently in public.emergency_events (strictly valid schema columns)
-    const eventRow = {
-      id: internalEventUuid,
-      owner_user_id: effectiveOwnerId,
-      device_id: deviceId,
-      external_event_id: externalEventId,
-      event_type: isTest ? 'test_emergency' : 'emergency',
-      severity,
-      status: 'active',
-      detected_at: tsResult.detectedAtIso,
-      server_received_at: tsResult.serverReceivedAtIso,
-      hardware_timestamp_raw: tsResult.hardwareTimestampRaw,
-      hardware_uptime_sec: tsResult.hardwareUptimeSec,
-      source,
-      trigger,
-      is_test: isTest,
-      location_lat: body.location_lat ?? null,
-      location_lng: body.location_lng ?? null,
-      location_shared: Boolean(body.location_shared),
-      metadata: {
-        deviceName: effectiveDeviceName,
-        room: effectiveRoom,
-        stillness_seconds: body.stillness_seconds ?? null,
-        external_event_id: externalEventId,
-        hardware_uptime_sec: tsResult.hardwareUptimeSec,
-        server_received_at: tsResult.serverReceivedAtIso,
-        is_test: isTest,
-        via_ingress: true,
-      },
-      created_at: tsResult.serverReceivedAtIso,
-      updated_at: tsResult.serverReceivedAtIso,
-    };
-
-    const { error: insertErr } = await supabase.from('emergency_events').insert(eventRow);
-
-    if (insertErr) {
-      // Handle race condition where two identical requests arrived concurrently (SQLSTATE 23505)
-      const isUniqueViolation =
-        insertErr.code === '23505' ||
-        String(insertErr.message || '').toLowerCase().includes('duplicate') ||
-        String(insertErr.message || '').toLowerCase().includes('unique');
-
-      if (isUniqueViolation) {
-        const { data: winner } = await supabase
-          .from('emergency_events')
-          .select('id, external_event_id, detected_at')
-          .eq('device_id', deviceId)
-          .eq('external_event_id', externalEventId)
-          .maybeSingle();
-
-        return jsonResponse(
-          {
-            status: 'OK',
-            success: true,
-            duplicate: true,
-            eventId: winner?.id || internalEventUuid,
-            externalEventId: winner?.external_event_id || externalEventId,
-            deviceId,
-            delivered: true,
-            pushDispatched: false,
-            recipientsCount: 0,
-            timestamp: winner?.detected_at || tsResult.detectedAtIso,
-          },
-          200
-        );
-      }
-
-      console.error('[Ingress] Failed to persist emergency_events:', insertErr.code || insertErr.message);
-      return jsonResponse(
-        {
-          status: 'ERROR',
-          error: 'PERSISTENCE_FAILED',
-          message: 'Could not store emergency event',
-        },
-        500
-      );
-    }
-
-    // Legacy mirror write using strictly valid columns of public.emergencies
-    try {
-      await supabase.from('emergencies').upsert(
-        {
-          device_id: deviceId,
-          owner_user_id: effectiveOwnerId,
-          external_event_id: externalEventId,
-          emergency_event_uuid: internalEventUuid,
-          trigger,
-          status: 'ACTIVE',
-          is_test: isTest,
-          resolved: false,
-          event_time: tsResult.detectedAtIso,
-          hardware_uptime_sec: tsResult.hardwareUptimeSec,
-          created_at: tsResult.serverReceivedAtIso,
-        },
-        { onConflict: 'device_id,external_event_id' }
-      );
-    } catch {
-      // Non-fatal mirror; canonical record is emergency_events
-    }
-
-    // 5. Resolve Authorized Recipients (Owner always when enabled; Caregivers ONLY for non-test events)
-    const { data: ownerSettings } = await supabase
-      .from('emergency_settings')
-      .select('notify_owner')
-      .eq('user_id', effectiveOwnerId)
-      .maybeSingle();
-
-    const notifyOwner = ownerSettings?.notify_owner ?? true;
-    const allowedUserRoles = new Map<string, boolean>(); // userId -> isOwner
-    if (notifyOwner) {
-      allowedUserRoles.set(effectiveOwnerId, true);
-    }
-
-    if (!isTest) {
-      // Modern caregivers: emergency_contacts(is_enabled=true) + trusted_contact_users(status='active')
-      const { data: contacts } = await supabase
-        .from('emergency_contacts')
-        .select('id')
-        .eq('owner_user_id', effectiveOwnerId)
-        .eq('is_enabled', true);
-
-      if (contacts && contacts.length > 0) {
-        const contactIds = contacts.map((c: any) => c.id);
-        const { data: linkedUsers } = await supabase
-          .from('trusted_contact_users')
-          .select('contact_user_id')
-          .in('contact_id', contactIds)
-          .eq('status', 'active');
-
-        for (const l of linkedUsers || []) {
-          if (l?.contact_user_id && !allowedUserRoles.has(l.contact_user_id)) {
-            allowedUserRoles.set(l.contact_user_id, false);
-          }
-        }
-      }
-
-      // Unified device-scoped caregivers: device_caregivers(status='active')
-      try {
-        const { data: unifiedCaregivers } = await supabase
-          .from('device_caregivers')
-          .select('caregiver_user_id')
-          .eq('device_id', deviceId)
-          .eq('owner_user_id', effectiveOwnerId)
-          .eq('status', 'active');
-
-        for (const uc of unifiedCaregivers || []) {
-          if (uc?.caregiver_user_id && !allowedUserRoles.has(uc.caregiver_user_id)) {
-            allowedUserRoles.set(uc.caregiver_user_id, false);
-          }
-        }
-      } catch {}
-
-      // Legacy caregivers: trusted_contacts(status='accepted', owner_user_id=effectiveOwnerId)
-      const { data: legacyContacts } = await supabase
-        .from('trusted_contacts')
-        .select('contact_user_id')
-        .eq('device_id', deviceId)
-        .eq('owner_user_id', effectiveOwnerId)
-        .eq('status', 'accepted');
-
-      for (const c of legacyContacts || []) {
-        if (c?.contact_user_id && !allowedUserRoles.has(c.contact_user_id)) {
-          allowedUserRoles.set(c.contact_user_id, false);
-        }
-      }
-    }
-
-    const authorizedUserIds = Array.from(allowedUserRoles.keys());
-    const uniqueTokensMap = new Map<string, { push_token: string; user_id: string; isOwner: boolean }>();
-
-    if (authorizedUserIds.length > 0) {
-      const { data: notifDevs } = await supabase
-        .from('notification_devices')
-        .select('push_token, user_id')
-        .in('user_id', authorizedUserIds)
-        .eq('is_active', true);
-
-      for (const t of notifDevs || []) {
-        if (t?.push_token && t?.user_id && !uniqueTokensMap.has(t.push_token)) {
-          uniqueTokensMap.set(t.push_token, {
-            push_token: t.push_token,
-            user_id: t.user_id,
-            isOwner: allowedUserRoles.get(t.user_id) ?? false,
-          });
-        }
-      }
-
-      // Scoped device_push_tokens fallback ONLY for currently authorized users of this owner/device
-      const { data: legacyDevTokens } = await supabase
-        .from('device_push_tokens')
-        .select('push_token, user_id')
-        .eq('device_id', deviceId)
-        .eq('active', true)
-        .in('user_id', authorizedUserIds);
-
-      for (const t of legacyDevTokens || []) {
-        if (t?.push_token && t?.user_id && !uniqueTokensMap.has(t.push_token)) {
-          uniqueTokensMap.set(t.push_token, {
-            push_token: t.push_token,
-            user_id: t.user_id,
-            isOwner: allowedUserRoles.get(t.user_id) ?? false,
-          });
-        }
-      }
-    }
-
-    const uniqueRecipients = Array.from(uniqueTokensMap.values());
-
-    // 6. Build and Dispatch High-Priority Expo Push Notifications (consistent channelId: emergency_alerts_v2)
+    let internalEventUuid = uuidFn();
     const notifTitle = isTest
       ? 'TEST EMERGENCY ALERT'
       : 'EMERGENCY: WASHROOM SAFETY ALERT';
     const notifBody = isTest
       ? `[TEST MODE] Safety verification from ${effectiveDeviceName} (${effectiveRoom}). Tap to open alarm.`
       : `Critical safety event on ${effectiveDeviceName} (${effectiveRoom}). Trigger: ${trigger}. Tap to respond.`;
+
+    let uniqueRecipients: { push_token: string; user_id: string; isOwner: boolean }[] = [];
+    let atomicOutboxIds: string[] = [];
+    let persistedViaAtomicRpc = false;
+
+    // 4. Atomic Persistence + Durable Outbox Enqueue (eliminates crash window on PostgreSQL)
+    if (typeof supabase.rpc === 'function') {
+      const { data: atomicRes, error: atomicErr } = await supabase.rpc('ingest_emergency_atomic', {
+        p_event_uuid: internalEventUuid,
+        p_device_id: deviceId,
+        p_owner_user_id: effectiveOwnerId,
+        p_external_event_id: externalEventId,
+        p_event_type: isTest ? 'test_emergency' : 'emergency',
+        p_severity: severity,
+        p_source: source,
+        p_trigger: trigger,
+        p_is_test: isTest,
+        p_detected_at: tsResult.detectedAtIso,
+        p_server_received_at: tsResult.serverReceivedAtIso,
+        p_hardware_timestamp_raw: tsResult.hardwareTimestampRaw,
+        p_hardware_uptime_sec: tsResult.hardwareUptimeSec,
+        p_location_lat: body.location_lat ?? null,
+        p_location_lng: body.location_lng ?? null,
+        p_location_shared: Boolean(body.location_shared),
+        p_metadata: {
+          deviceName: effectiveDeviceName,
+          room: effectiveRoom,
+          stillness_seconds: body.stillness_seconds ?? null,
+          external_event_id: externalEventId,
+          hardware_uptime_sec: tsResult.hardwareUptimeSec,
+          server_received_at: tsResult.serverReceivedAtIso,
+          is_test: isTest,
+          via_ingress: true,
+        },
+        p_push_title: notifTitle,
+        p_push_body: notifBody,
+      });
+
+      if (!atomicErr && atomicRes) {
+        if (atomicRes.duplicate) {
+          return jsonResponse(
+            {
+              status: 'OK',
+              success: true,
+              duplicate: true,
+              eventId: atomicRes.event_uuid || internalEventUuid,
+              externalEventId: atomicRes.external_event_id || externalEventId,
+              deviceId,
+              delivered: true,
+              pushDispatched: false,
+              recipientsCount: 0,
+              timestamp: atomicRes.detected_at || tsResult.detectedAtIso,
+            },
+            200
+          );
+        }
+
+        persistedViaAtomicRpc = true;
+        internalEventUuid = atomicRes.event_uuid || internalEventUuid;
+        externalEventId = atomicRes.external_event_id || externalEventId;
+        const outboxJobs = Array.isArray(atomicRes.outbox_jobs) ? atomicRes.outbox_jobs : [];
+        for (const oj of outboxJobs) {
+          if (oj?.push_token && oj?.user_id) {
+            uniqueRecipients.push({
+              push_token: oj.push_token,
+              user_id: oj.user_id,
+              isOwner: oj.user_id === effectiveOwnerId,
+            });
+          }
+          if (oj?.outbox_id) atomicOutboxIds.push(String(oj.outbox_id));
+        }
+      } else if (atomicErr && (!deps.supabase || !/Unknown RPC|function.*ingest_emergency_atomic.*does not exist/i.test(String(atomicErr.message || '')))) {
+        console.error('[Ingress] Atomic persistence failed:', atomicErr.code || atomicErr.message);
+        return jsonResponse(
+          { status: 'ERROR', error: 'PERSISTENCE_FAILED', message: 'Could not store emergency event' },
+          500
+        );
+      }
+    }
+
+    if (!persistedViaAtomicRpc) {
+      if (!deps.supabase) {
+        return jsonResponse(
+          { status: 'ERROR', error: 'ATOMIC_RPC_REQUIRED', message: 'Transactional ingress RPC required' },
+          500
+        );
+      }
+      // Injected unit-test mock fallback only when running against in-memory mocks lacking SQL RPC definitions
+      const eventRow = {
+        id: internalEventUuid,
+        owner_user_id: effectiveOwnerId,
+        device_id: deviceId,
+        external_event_id: externalEventId,
+        event_type: isTest ? 'test_emergency' : 'emergency',
+        severity,
+        status: 'active',
+        detected_at: tsResult.detectedAtIso,
+        server_received_at: tsResult.serverReceivedAtIso,
+        hardware_timestamp_raw: tsResult.hardwareTimestampRaw,
+        hardware_uptime_sec: tsResult.hardwareUptimeSec,
+        source,
+        trigger,
+        is_test: isTest,
+        location_lat: body.location_lat ?? null,
+        location_lng: body.location_lng ?? null,
+        location_shared: Boolean(body.location_shared),
+        metadata: {
+          deviceName: effectiveDeviceName,
+          room: effectiveRoom,
+          stillness_seconds: body.stillness_seconds ?? null,
+          external_event_id: externalEventId,
+          hardware_uptime_sec: tsResult.hardwareUptimeSec,
+          server_received_at: tsResult.serverReceivedAtIso,
+          is_test: isTest,
+          via_ingress: true,
+        },
+        created_at: tsResult.serverReceivedAtIso,
+        updated_at: tsResult.serverReceivedAtIso,
+      };
+
+      const { error: insertErr } = await supabase.from('emergency_events').insert(eventRow);
+
+      if (insertErr) {
+        const isUniqueViolation =
+          insertErr.code === '23505' ||
+          String(insertErr.message || '').toLowerCase().includes('duplicate') ||
+          String(insertErr.message || '').toLowerCase().includes('unique');
+
+        if (isUniqueViolation) {
+          const { data: winner } = await supabase
+            .from('emergency_events')
+            .select('id, external_event_id, detected_at')
+            .eq('device_id', deviceId)
+            .eq('external_event_id', externalEventId)
+            .maybeSingle();
+
+          return jsonResponse(
+            {
+              status: 'OK',
+              success: true,
+              duplicate: true,
+              eventId: winner?.id || internalEventUuid,
+              externalEventId: winner?.external_event_id || externalEventId,
+              deviceId,
+              delivered: true,
+              pushDispatched: false,
+              recipientsCount: 0,
+              timestamp: winner?.detected_at || tsResult.detectedAtIso,
+            },
+            200
+          );
+        }
+
+        console.error('[Ingress] Failed to persist emergency_events:', insertErr.code || insertErr.message);
+        return jsonResponse(
+          { status: 'ERROR', error: 'PERSISTENCE_FAILED', message: 'Could not store emergency event' },
+          500
+        );
+      }
+
+      try {
+        await supabase.from('emergencies').upsert(
+          {
+            device_id: deviceId,
+            owner_user_id: effectiveOwnerId,
+            external_event_id: externalEventId,
+            emergency_event_uuid: internalEventUuid,
+            trigger,
+            status: 'ACTIVE',
+            is_test: isTest,
+            resolved: false,
+            event_time: tsResult.detectedAtIso,
+            hardware_uptime_sec: tsResult.hardwareUptimeSec,
+            created_at: tsResult.serverReceivedAtIso,
+          },
+          { onConflict: 'device_id,external_event_id' }
+        );
+      } catch {}
+
+      const { data: ownerSettings } = await supabase
+        .from('emergency_settings')
+        .select('notify_owner')
+        .eq('user_id', effectiveOwnerId)
+        .maybeSingle();
+
+      const notifyOwner = ownerSettings?.notify_owner ?? true;
+      const allowedUserRoles = new Map<string, boolean>();
+      if (notifyOwner) {
+        allowedUserRoles.set(effectiveOwnerId, true);
+      }
+
+      if (!isTest) {
+        const { data: contacts } = await supabase
+          .from('emergency_contacts')
+          .select('id')
+          .eq('owner_user_id', effectiveOwnerId)
+          .eq('is_enabled', true);
+
+        if (contacts && contacts.length > 0) {
+          const contactIds = contacts.map((c: any) => c.id);
+          const { data: linkedUsers } = await supabase
+            .from('trusted_contact_users')
+            .select('contact_user_id')
+            .in('contact_id', contactIds)
+            .eq('status', 'active');
+
+          for (const l of linkedUsers || []) {
+            if (l?.contact_user_id && !allowedUserRoles.has(l.contact_user_id)) {
+              allowedUserRoles.set(l.contact_user_id, false);
+            }
+          }
+        }
+
+        try {
+          const { data: unifiedCaregivers } = await supabase
+            .from('device_caregivers')
+            .select('caregiver_user_id')
+            .eq('device_id', deviceId)
+            .eq('owner_user_id', effectiveOwnerId)
+            .eq('status', 'active');
+
+          for (const uc of unifiedCaregivers || []) {
+            if (uc?.caregiver_user_id && !allowedUserRoles.has(uc.caregiver_user_id)) {
+              allowedUserRoles.set(uc.caregiver_user_id, false);
+            }
+          }
+        } catch {}
+
+        // Legacy caregivers strictly require bound contact_user_id (no unlinked email auto-grant)
+        const { data: legacyContacts } = await supabase
+          .from('trusted_contacts')
+          .select('contact_user_id')
+          .eq('device_id', deviceId)
+          .eq('owner_user_id', effectiveOwnerId)
+          .eq('status', 'accepted');
+
+        for (const c of legacyContacts || []) {
+          if (c?.contact_user_id && !allowedUserRoles.has(c.contact_user_id)) {
+            allowedUserRoles.set(c.contact_user_id, false);
+          }
+        }
+      }
+
+      const authorizedUserIds = Array.from(allowedUserRoles.keys());
+      const uniqueTokensMap = new Map<string, { push_token: string; user_id: string; isOwner: boolean }>();
+
+      if (authorizedUserIds.length > 0) {
+        const { data: notifDevs } = await supabase
+          .from('notification_devices')
+          .select('push_token, user_id')
+          .in('user_id', authorizedUserIds)
+          .eq('is_active', true);
+
+        for (const t of notifDevs || []) {
+          if (t?.push_token && t?.user_id && !uniqueTokensMap.has(t.push_token)) {
+            uniqueTokensMap.set(t.push_token, {
+              push_token: t.push_token,
+              user_id: t.user_id,
+              isOwner: allowedUserRoles.get(t.user_id) ?? false,
+            });
+          }
+        }
+
+        const { data: legacyDevTokens } = await supabase
+          .from('device_push_tokens')
+          .select('push_token, user_id')
+          .eq('device_id', deviceId)
+          .eq('active', true)
+          .in('user_id', authorizedUserIds);
+
+        for (const t of legacyDevTokens || []) {
+          if (t?.push_token && t?.user_id && !uniqueTokensMap.has(t.push_token)) {
+            uniqueTokensMap.set(t.push_token, {
+              push_token: t.push_token,
+              user_id: t.user_id,
+              isOwner: allowedUserRoles.get(t.user_id) ?? false,
+            });
+          }
+        }
+      }
+
+      uniqueRecipients = Array.from(uniqueTokensMap.values());
+    }
+
+    // 6. Build and Dispatch High-Priority Expo Push Notifications (consistent channelId: emergency_alerts_v2)
 
     const pushMessages = [];
     for (const recipient of uniqueRecipients) {
@@ -931,7 +1011,22 @@ export async function handleDeviceEmergencyIngress(
       }
     }
 
-    // 7. Audit Notifications & Enqueue Durable Outbox Retry When Delivery Fails
+    // 7. Update atomic outbox rows & audit notifications cleanly
+    if (persistedViaAtomicRpc && atomicOutboxIds.length > 0) {
+      try {
+        await supabase
+          .from('emergency_notification_outbox')
+          .update({
+            status: pushSuccess ? 'sent' : 'failed',
+            attempts: 1,
+            next_attempt_at: pushSuccess ? tsResult.serverReceivedAtIso : new Date(nowMs + 30_000).toISOString(),
+            last_error: pushSuccess ? null : 'Initial Expo Push dispatch failed',
+            updated_at: tsResult.serverReceivedAtIso,
+          })
+          .in('id', atomicOutboxIds);
+      } catch {}
+    }
+
     if (isValidUuid(internalEventUuid)) {
       const seenNotifUsers = new Set<string>();
       for (const r of uniqueRecipients) {
@@ -951,7 +1046,7 @@ export async function handleDeviceEmergencyIngress(
           } catch {}
         }
 
-        if (!pushSuccess && r.user_id && r.push_token) {
+        if (!persistedViaAtomicRpc && !pushSuccess && r.user_id && r.push_token) {
           try {
             await supabase.from('emergency_notification_outbox').upsert(
               {

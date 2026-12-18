@@ -9,6 +9,8 @@ export interface OutboxProcessOptions {
   replyToAddress?: string;
   appDeepLinkBase?: string;
   tokenEncryptionKey?: string;
+  idempotencyRetentionSeconds?: number;
+  allowMockFallback?: boolean;
   nowMs?: () => number;
 }
 
@@ -18,6 +20,7 @@ export interface OutboxProcessSummary {
   retrying: number;
   failedPermanent: number;
   expired: number;
+  cancelled: number;
 }
 
 /**
@@ -45,17 +48,37 @@ export async function processClaimedOutboxJobs(
     retrying: 0,
     failedPermanent: 0,
     expired: 0,
+    cancelled: 0,
   };
 
   const nowFn = opts.nowMs || (() => Date.now());
   const deepLinkBase = opts.appDeepLinkBase || 'wsg01://invite';
+  const idempotencyRetentionMs = Math.max(300, Number(opts.idempotencyRetentionSeconds ?? 86400)) * 1000;
 
   for (const job of jobs) {
     summary.processed += 1;
     const currentMs = nowFn();
     const nowIso = new Date(currentMs).toISOString();
+    const createdMs = job.created_at ? Date.parse(job.created_at) : currentMs;
+    const idempotencyDeadlineMs = Number.isFinite(createdMs) ? createdMs + idempotencyRetentionMs : currentMs + idempotencyRetentionMs;
 
-    // 1. Check job expiration before contacting provider
+    // 0. If recovered after worker crash where provider_message_id was already recorded, reconcile cleanly without resending
+    if (job.provider_message_id) {
+      await supabase
+        .from('email_outbox')
+        .update({
+          status: 'provider_accepted',
+          protected_token_payload: null,
+          locked_by: null,
+          locked_at: null,
+          updated_at: nowIso,
+        })
+        .eq('id', job.id);
+      summary.accepted += 1;
+      continue;
+    }
+
+    // 1. Check job expiration or idempotency retention expiry before contacting provider
     if (Date.parse(job.expires_at) <= currentMs) {
       await supabase
         .from('email_outbox')
@@ -71,6 +94,53 @@ export async function processClaimedOutboxJobs(
         .eq('id', job.id);
       summary.expired += 1;
       continue;
+    }
+
+    if ((job as any).ambiguous_timeout_at && currentMs >= idempotencyDeadlineMs) {
+      await supabase
+        .from('email_outbox')
+        .update({
+          status: 'failed',
+          protected_token_payload: null,
+          locked_by: null,
+          locked_at: null,
+          last_error_code: 'IDEMPOTENCY_WINDOW_EXPIRED',
+          last_error_message: 'Stopped retrying ambiguous timeout past provider idempotency retention period',
+          failed_at: nowIso,
+          updated_at: nowIso,
+        })
+        .eq('id', job.id);
+      summary.failedPermanent += 1;
+      continue;
+    }
+
+    // 1b. Cancel unsent invitation email if related invitation was revoked, accepted, superseded, or expired
+    if (job.email_type === 'caregiver_invitation' && job.related_invitation_id) {
+      try {
+        const { data: relInv } = await supabase
+          .from('device_caregiver_invitations')
+          .select('status, expires_at')
+          .eq('id', job.related_invitation_id)
+          .maybeSingle();
+
+        if (relInv && (relInv.status !== 'pending' || (relInv.expires_at && Date.parse(relInv.expires_at) <= currentMs))) {
+          await supabase
+            .from('email_outbox')
+            .update({
+              status: 'cancelled',
+              protected_token_payload: null,
+              locked_by: null,
+              locked_at: null,
+              cancelled_at: nowIso,
+              last_error_code: 'INVITATION_NO_LONGER_PENDING',
+              last_error_message: 'Invitation was revoked, superseded, expired, or already accepted before delivery',
+              updated_at: nowIso,
+            })
+            .eq('id', job.id);
+          summary.cancelled += 1;
+          continue;
+        }
+      } catch {}
     }
 
     // 2. Render template (unsealing short-lived token if caregiver invitation)
@@ -138,39 +208,62 @@ export async function processClaimedOutboxJobs(
     });
 
     if (sendRes.ok) {
-      // Wipe protected_token_payload immediately once accepted by provider
-      await supabase
-        .from('email_outbox')
-        .update({
-          status: 'provider_accepted',
-          provider: sendRes.provider,
-          provider_message_id: sendRes.providerMessageId,
-          protected_token_payload: null,
-          locked_by: null,
-          locked_at: null,
-          provider_accepted_at: nowIso,
-          last_error_code: null,
-          last_error_message: null,
-          updated_at: nowIso,
-        })
-        .eq('id', job.id);
+      // Wipe protected_token_payload & atomically store provider_message_id (replaying any pre-commit buffered webhooks)
+      let storedViaRpc = false;
+      if (typeof supabase.rpc === 'function') {
+        const { error: storeErr } = await supabase.rpc('store_outbox_provider_accepted', {
+          p_outbox_id: job.id,
+          p_provider: sendRes.provider,
+          p_provider_message_id: sendRes.providerMessageId,
+          p_accepted_at: nowIso,
+        });
+        if (!storeErr) {
+          storedViaRpc = true;
+        } else if (!opts.allowMockFallback || !/Unknown RPC|does not exist/i.test(String(storeErr.message || ''))) {
+          throw new Error(`STORE_OUTBOX_ACCEPTED_FAILED: ${storeErr.message}`);
+        }
+      }
+
+      if (!storedViaRpc) {
+        if (!opts.allowMockFallback) {
+          throw new Error('STORE_OUTBOX_ACCEPTED_RPC_REQUIRED');
+        }
+        await supabase
+          .from('email_outbox')
+          .update({
+            status: 'provider_accepted',
+            provider: sendRes.provider,
+            provider_message_id: sendRes.providerMessageId,
+            protected_token_payload: null,
+            locked_by: null,
+            locked_at: null,
+            provider_accepted_at: nowIso,
+            last_error_code: null,
+            last_error_message: null,
+            updated_at: nowIso,
+          })
+          .eq('id', job.id);
+      }
 
       console.log(`[EmailOutbox] Job ${job.id} accepted by ${sendRes.provider} for ${maskEmail(job.recipient_email)}`);
       summary.accepted += 1;
       continue;
     }
 
-    // 4. Retry vs Permanent Failure (preserving idempotency_key on retries!)
+    // 4. Retry vs Permanent Failure (preserving idempotency_key within expiry AND provider idempotency retention!)
     const attemptsUsed = Number(job.attempt_count || 1);
     const maxAttempts = Number(job.max_attempts || 5);
     const canRetry = sendRes.retryable && attemptsUsed < maxAttempts;
+    const isAmbiguousTimeout = sendRes.kind === 'ambiguous_timeout';
 
     if (canRetry) {
       const delaySec = computeRetryDelaySeconds(attemptsUsed, sendRes.retryAfterSeconds);
-      const nextIso = new Date(currentMs + delaySec * 1000).toISOString();
-      const willExceedExpiry = Date.parse(nextIso) > Date.parse(job.expires_at);
+      const nextMs = currentMs + delaySec * 1000;
+      const nextIso = new Date(nextMs).toISOString();
+      const willExceedExpiry = nextMs > Date.parse(job.expires_at);
+      const willExceedIdempotency = nextMs > idempotencyDeadlineMs;
 
-      if (!willExceedExpiry) {
+      if (!willExceedExpiry && !willExceedIdempotency) {
         await supabase
           .from('email_outbox')
           .update({
@@ -180,6 +273,7 @@ export async function processClaimedOutboxJobs(
             locked_at: null,
             last_error_code: sendRes.code,
             last_error_message: sendRes.message,
+            ...(isAmbiguousTimeout ? { ambiguous_timeout_at: (job as any).ambiguous_timeout_at || nowIso } : {}),
             updated_at: nowIso,
           })
           .eq('id', job.id);

@@ -164,105 +164,176 @@ export async function handleCreateCaregiverInvitation(
       return jsonResponse({ error: 'RATE_LIMITED', message: 'Invitation rate limit exceeded. Try again later.' }, 429);
     }
 
-    // Prevent duplicate rapid invites to the same recipient within cooldown
-    const { data: recentPending } = await supabase
-      .from('device_caregiver_invitations')
-      .select('id, cooldown_until')
-      .eq('device_id', deviceId)
-      .eq('owner_user_id', caller.id)
-      .eq('invitee_email', cleanEmail)
-      .eq('status', 'pending')
-      .maybeSingle();
-
-    if (recentPending?.cooldown_until && Date.parse(recentPending.cooldown_until) > nowMs) {
-      const retryAfterSeconds = Math.ceil((Date.parse(recentPending.cooldown_until) - nowMs) / 1000);
+    // 2b. Fail closed if server token encryption key is not configured
+    const tokenEncKey = deps.tokenEncryptionKey ?? getEnv('EMAIL_TOKEN_ENCRYPTION_KEY');
+    if (!tokenEncKey || tokenEncKey.trim().length < 16) {
       return jsonResponse(
-        {
-          error: 'RESEND_COOLDOWN_ACTIVE',
-          message: `Please wait ${retryAfterSeconds}s before re-inviting this recipient`,
-          retryAfterSeconds,
-        },
-        429
+        { error: 'TOKEN_ENCRYPTION_NOT_CONFIGURED', message: 'Email token encryption key is required on server' },
+        500
       );
     }
-
-    // Expire any older pending invitation rows for this device + email before issuing a fresh single-use token
-    await supabase
-      .from('device_caregiver_invitations')
-      .update({ status: 'expired' })
-      .eq('device_id', deviceId)
-      .eq('owner_user_id', caller.id)
-      .eq('invitee_email', cleanEmail)
-      .eq('status', 'pending');
 
     // 3. Generate cryptographically random 32-byte single-use token; persist ONLY its SHA-256 hash
     const rawToken = generateSingleUseToken(32);
     const tokenHash = await sha256Hex(rawToken);
+    const sealedToken = await sealTokenPayload(rawToken, tokenEncKey);
     const expiresIso = new Date(nowMs + INVITE_TTL_MS).toISOString();
     const cooldownIso = new Date(nowMs + RESEND_COOLDOWN_SEC * 1000).toISOString();
-
-    const { data: insertedInv, error: invErr } = await supabase
-      .from('device_caregiver_invitations')
-      .insert({
-        device_id: deviceId,
-        owner_user_id: caller.id,
-        invitee_email: cleanEmail,
-        token_sha256: tokenHash,
-        role,
-        display_name: displayName || null,
-        relationship,
-        status: 'pending',
-        expires_at: expiresIso,
-        last_sent_at: nowIso,
-        cooldown_until: cooldownIso,
-        resend_count: 0,
-      })
-      .select()
-      .single();
-
-    if (invErr || !insertedInv) {
-      return jsonResponse({ error: 'INVITE_PERSIST_FAILED', message: 'Could not create caregiver invitation' }, 500);
-    }
-
-    // 4. Transactional enqueue in persistent email_outbox (token payload cleared upon send/expiry)
-    const tokenEncKey = deps.tokenEncryptionKey ?? getEnv('EMAIL_TOKEN_ENCRYPTION_KEY');
-    const sealedToken = await sealTokenPayload(rawToken, tokenEncKey);
     const ownerLabel = String(
       caller.user_metadata?.full_name || caller.email?.split('@')[0] || 'A WSG-01 Owner'
     );
     const deviceName = String(dev.device_name || dev.name || `WSG-01 (${deviceId})`);
     const roomLabel = String(dev.room || 'Washroom');
     const roleLabel = role === 'viewer' ? 'Monitor (View Alerts)' : 'Emergency Responder';
-    const idempotencyKey = `invite:${insertedInv.id}:attempt:${nowMs}`;
+    const inviteSubject = `You're invited as a WSG-01 Caregiver for ${deviceName}`;
 
-    const { data: outboxJob, error: outboxErr } = await supabase
-      .from('email_outbox')
-      .insert({
-        email_type: 'caregiver_invitation',
-        related_invitation_id: insertedInv.id,
-        owner_user_id: caller.id,
-        device_id: deviceId,
-        recipient_email: cleanEmail,
-        subject: `You're invited as a WSG-01 Caregiver for ${deviceName}`,
-        template_name: 'caregiver_invitation_v1',
-        template_vars: { ownerLabel, deviceName, roomLabel, roleLabel },
-        protected_token_payload: sealedToken,
-        idempotency_key: idempotencyKey,
-        provider: 'resend',
-        status: 'processing',
-        attempt_count: 1,
-        max_attempts: 5,
-        next_attempt_at: nowIso,
-        expires_at: expiresIso,
-        locked_by: `create-invite-${nowMs}`,
-        locked_at: nowIso,
-      })
-      .select()
-      .single();
+    let insertedInv: any = null;
+    let outboxJob: any = null;
+    let usedAtomicRpc = false;
 
-    if (outboxErr || !outboxJob) {
-      await supabase.from('device_caregiver_invitations').delete().eq('id', insertedInv.id);
-      return jsonResponse({ error: 'OUTBOX_ENQUEUE_FAILED', message: 'Could not queue invitation email' }, 500);
+    if (typeof supabase.rpc === 'function') {
+      const { data: atomicRes, error: atomicErr } = await supabase.rpc('create_caregiver_invitation_atomic', {
+        p_owner_user_id: caller.id,
+        p_device_id: deviceId,
+        p_invitee_email: cleanEmail,
+        p_token_sha256: tokenHash,
+        p_sealed_token_payload: sealedToken,
+        p_role: role,
+        p_display_name: displayName || null,
+        p_relationship: relationship,
+        p_subject: inviteSubject,
+        p_template_vars: { ownerLabel, deviceName, roomLabel, roleLabel },
+        p_expires_at: expiresIso,
+        p_cooldown_until: cooldownIso,
+        p_now: nowIso,
+      });
+
+      if (!atomicErr && atomicRes) {
+        usedAtomicRpc = true;
+        if (atomicRes.cooldown_active) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((Date.parse(atomicRes.cooldown_until) - nowMs) / 1000));
+          return jsonResponse(
+            {
+              error: 'RESEND_COOLDOWN_ACTIVE',
+              message: `Please wait ${retryAfterSeconds}s before re-inviting this recipient`,
+              retryAfterSeconds,
+            },
+            429
+          );
+        }
+        insertedInv = atomicRes.invitation;
+        outboxJob = atomicRes.outbox_job;
+      } else if (atomicErr && (!deps.supabase || !/Unknown RPC|does not exist/i.test(String(atomicErr.message || '')))) {
+        return jsonResponse({ error: 'INVITE_PERSIST_FAILED', message: 'Could not create caregiver invitation' }, 500);
+      }
+    }
+
+    if (!usedAtomicRpc) {
+      if (!deps.supabase) {
+        return jsonResponse({ error: 'ATOMIC_RPC_REQUIRED', message: 'Transactional RPC required in production' }, 500);
+      }
+      // Injected unit-test mock fallback only
+      const { data: recentPending } = await supabase
+        .from('device_caregiver_invitations')
+        .select('id, cooldown_until')
+        .eq('device_id', deviceId)
+        .eq('owner_user_id', caller.id)
+        .eq('invitee_email', cleanEmail)
+        .eq('status', 'pending')
+        .maybeSingle();
+
+      if (recentPending?.cooldown_until && Date.parse(recentPending.cooldown_until) > nowMs) {
+        const retryAfterSeconds = Math.ceil((Date.parse(recentPending.cooldown_until) - nowMs) / 1000);
+        return jsonResponse(
+          {
+            error: 'RESEND_COOLDOWN_ACTIVE',
+            message: `Please wait ${retryAfterSeconds}s before re-inviting this recipient`,
+            retryAfterSeconds,
+          },
+          429
+        );
+      }
+
+      const { data: prevPending } = await supabase
+        .from('device_caregiver_invitations')
+        .select('id')
+        .eq('device_id', deviceId)
+        .eq('owner_user_id', caller.id)
+        .eq('invitee_email', cleanEmail)
+        .eq('status', 'pending');
+
+      await supabase
+        .from('device_caregiver_invitations')
+        .update({ status: 'expired' })
+        .eq('device_id', deviceId)
+        .eq('owner_user_id', caller.id)
+        .eq('invitee_email', cleanEmail)
+        .eq('status', 'pending');
+
+      const prevIds = (prevPending || []).map((x: any) => x.id).filter(Boolean);
+      if (prevIds.length > 0) {
+        await supabase
+          .from('email_outbox')
+          .update({ status: 'cancelled', protected_token_payload: null, cancelled_at: nowIso, updated_at: nowIso })
+          .in('related_invitation_id', prevIds)
+          .in('status', ['queued', 'delayed']);
+      }
+
+      const { data: invRow, error: invErr } = await supabase
+        .from('device_caregiver_invitations')
+        .insert({
+          device_id: deviceId,
+          owner_user_id: caller.id,
+          invitee_email: cleanEmail,
+          token_sha256: tokenHash,
+          role,
+          display_name: displayName || null,
+          relationship,
+          status: 'pending',
+          expires_at: expiresIso,
+          last_sent_at: nowIso,
+          cooldown_until: cooldownIso,
+          resend_count: 0,
+        })
+        .select()
+        .single();
+
+      if (invErr || !invRow) {
+        return jsonResponse({ error: 'INVITE_PERSIST_FAILED', message: 'Could not create caregiver invitation' }, 500);
+      }
+      insertedInv = invRow;
+
+      const idempotencyKey = `invite:${insertedInv.id}:attempt:${nowMs}`;
+      const { data: obxRow, error: outboxErr } = await supabase
+        .from('email_outbox')
+        .insert({
+          email_type: 'caregiver_invitation',
+          related_invitation_id: insertedInv.id,
+          owner_user_id: caller.id,
+          device_id: deviceId,
+          recipient_email: cleanEmail,
+          subject: inviteSubject,
+          template_name: 'caregiver_invitation_v1',
+          template_vars: { ownerLabel, deviceName, roomLabel, roleLabel },
+          protected_token_payload: sealedToken,
+          idempotency_key: idempotencyKey,
+          provider: 'resend',
+          status: 'processing',
+          attempt_count: 1,
+          max_attempts: 5,
+          next_attempt_at: nowIso,
+          expires_at: expiresIso,
+          locked_by: `create-invite-${nowMs}`,
+          locked_at: nowIso,
+        })
+        .select()
+        .single();
+
+      if (outboxErr || !obxRow) {
+        await supabase.from('device_caregiver_invitations').delete().eq('id', insertedInv.id);
+        return jsonResponse({ error: 'OUTBOX_ENQUEUE_FAILED', message: 'Could not queue invitation email' }, 500);
+      }
+      outboxJob = obxRow;
     }
 
     // 5. Opportunistic immediate dispatch (outbox retries safely if provider fails/times out)
@@ -278,6 +349,7 @@ export async function handleCreateCaregiverInvitation(
       replyToAddress,
       appDeepLinkBase: deepLinkBase,
       tokenEncryptionKey: tokenEncKey,
+      allowMockFallback: Boolean(deps.supabase),
       nowMs: () => nowMs,
     });
 

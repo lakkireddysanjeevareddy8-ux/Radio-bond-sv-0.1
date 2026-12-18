@@ -1,4 +1,4 @@
-name: WSG-01 Backend Security & Qualification CI
+name: WSG-01 Backend Security & Integrated Email Qualification CI
 
 on:
   pull_request:
@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.11.0'
           cache: 'npm'
           cache-dependency-path: app/package-lock.json
       - run: npm ci
@@ -30,9 +30,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@v1
         with:
-          deno-version: v1.46.x
+          deno-version: v1.46.3
       - run: deno check supabase/functions/device-emergency-ingress/index.ts
       - run: deno check supabase/functions/emergency-push-dispatch/index.ts
       - run: deno check supabase/functions/escalate-emergency/index.ts
@@ -51,38 +51,65 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.11.0'
           cache: 'npm'
           cache-dependency-path: app/package-lock.json
       - run: cd app && npm ci
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: v2.20.12
       - name: Start isolated local Supabase stack
         run: supabase start
-      - name: Verify fresh schema + migrations 01-13 and pgTAP RLS tests
+      - name: Execute Migrations 01-15, Rollback Parity & pgTAP Security Suite
         run: |
-          psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20260101000000_base_schema_bootstrap.sql
-          for f in docs/migrations/[01][0-9]_*.sql; do
-            case "$f" in
-              *_rollback.sql) continue ;;
-            esac
-            echo "Applying $f"
-            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f "$f"
-          done
-          supabase test db
+          mkdir -p ci-logs
+          set -o pipefail
+          {
+            echo "=== Applying bootstrap + migrations 01-15 ==="
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20260101000000_base_schema_bootstrap.sql
+            for f in docs/migrations/[01][0-9]_*.sql; do
+              case "$f" in
+                *_rollback.sql) continue ;;
+              esac
+              echo "Applying $f"
+              psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f "$f"
+            done
+            echo "=== Executing pgTAP Suite ==="
+            supabase test db
+            echo "=== Verifying Phase 3A.1 & 3A Rollback Parity ==="
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/15_phase3a1_integrated_qualification_rollback.sql
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/14_phase3a_email_outbox_and_caregiver_invites_rollback.sql
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/14_phase3a_email_outbox_and_caregiver_invites.sql
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/15_phase3a1_integrated_qualification.sql
+          } 2>&1 | tee ci-logs/migrations-pgtap.log
       - name: Serve Edge Functions locally & run authenticated API integration tests
         env:
           TEST_SUPABASE_URL: http://127.0.0.1:54321
         run: |
+          set -o pipefail
           STATUS_JSON=$(supabase status -o json)
           export TEST_SUPABASE_ANON_KEY=$(echo "$STATUS_JSON" | jq -r .ANON_KEY)
           export TEST_SUPABASE_SERVICE_ROLE_KEY=$(echo "$STATUS_JSON" | jq -r .SERVICE_ROLE_KEY)
-          supabase functions serve --no-verify-jwt &
+          cat <<'EOF' > /tmp/ci-functions.env
+          EMAIL_TOKEN_ENCRYPTION_KEY=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          RESEND_WEBHOOK_SECRET=whsec_c3VwZXItc2VjcmV0LXN2aXgtc2lnbmluZy1rZXktMzJi
+          OUTBOX_WORKER_SECRET=wsg-ci-local-outbox-worker-secret
+          RESEND_FROM_EMAIL=WSG-01 Test <alerts@wsg-test.local>
+          EOF
+          supabase functions serve --no-verify-jwt --env-file /tmp/ci-functions.env &
           FUNC_PID=$!
-          sleep 5
-          node tests/integration/backendSecurity.integration.mjs
+          sleep 6
+          node tests/integration/backendSecurity.integration.mjs 2>&1 | tee ci-logs/http-integration.log
+          TEST_EXIT=$?
           kill $FUNC_PID || true
+          rm -f /tmp/ci-functions.env
+          exit $TEST_EXIT
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase3a1-supabase-qualification-logs
+          path: ci-logs/
+          retention-days: 14
       - name: Stop isolated Supabase stack
         if: always()
         run: supabase stop --no-backup

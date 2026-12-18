@@ -50,7 +50,7 @@ async function importAesKey(keyBase64: string): Promise<CryptoKey> {
 
 export async function sealTokenPayload(rawToken: string, encryptionKeyB64?: string): Promise<string> {
   if (!encryptionKeyB64 || encryptionKeyB64.trim().length < 16) {
-    return `plain_shortlived:${rawToken}`;
+    throw new Error('MISSING_TOKEN_ENCRYPTION_KEY: Queued token payloads require configured AES-GCM encryption');
   }
   const key = await importAesKey(encryptionKeyB64.trim());
   const iv = new Uint8Array(12);
@@ -70,10 +70,10 @@ export async function unsealTokenPayload(sealed: string, encryptionKeyB64?: stri
     throw new Error('EMPTY_TOKEN_PAYLOAD');
   }
   if (sealed.startsWith('plain_shortlived:')) {
-    return sealed.slice('plain_shortlived:'.length);
+    throw new Error('PLAINTEXT_TOKEN_STORAGE_FORBIDDEN');
   }
   if (!sealed.startsWith('aesgcm:')) {
-    return sealed;
+    throw new Error('UNENCRYPTED_TOKEN_PAYLOAD_REJECTED');
   }
   if (!encryptionKeyB64 || encryptionKeyB64.trim().length < 16) {
     throw new Error('MISSING_TOKEN_ENCRYPTION_KEY');

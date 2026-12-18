@@ -28,14 +28,21 @@ async function extractEdgeError(error: any, fallbackMessage: string): Promise<{ 
 export function extractInviteTokenFromUrl(url: string): string | null {
   if (!url || typeof url !== 'string') return null;
   try {
-    const queryStart = url.indexOf('?');
+    const trimmed = url.trim();
+    const isCustomScheme = trimmed.toLowerCase().startsWith('wsg01://invite');
+    const isHttpsAppLink = /^https:\/\/[^/?#]+\/invite(?:[/?#]|$)/i.test(trimmed);
+    if (!isCustomScheme && !isHttpsAppLink) {
+      return null;
+    }
+
+    const queryStart = trimmed.indexOf('?');
     if (queryStart === -1) return null;
-    const query = url.slice(queryStart + 1).split('#')[0];
+    const query = trimmed.slice(queryStart + 1).split('#')[0];
     for (const pair of query.split('&')) {
       const [rawKey, rawVal] = pair.split('=');
       if (rawKey === 'token' && rawVal) {
         const clean = decodeURIComponent(rawVal).trim();
-        return clean.length >= 16 ? clean : null;
+        return clean.length >= 16 && /^[A-Za-z0-9_-]{16,128}$/.test(clean) ? clean : null;
       }
     }
   } catch {}

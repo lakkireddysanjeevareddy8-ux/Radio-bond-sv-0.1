@@ -8,7 +8,8 @@ export type EmailDeliveryStatus =
   | 'delayed'
   | 'bounced'
   | 'failed'
-  | 'expired';
+  | 'expired'
+  | 'cancelled';
 
 export type EmailProviderErrorKind =
   | 'quota_exhausted'
@@ -75,6 +76,9 @@ export interface EmailOutboxJob {
   max_attempts: number;
   next_attempt_at: string;
   expires_at: string;
+  created_at?: string;
+  ambiguous_timeout_at?: string | null;
+  cancelled_at?: string | null;
 }
 
 const STATUS_RANK: Record<string, number> = {
@@ -86,6 +90,7 @@ const STATUS_RANK: Record<string, number> = {
   bounced: 5,
   failed: 5,
   expired: 5,
+  cancelled: 5,
 };
 
 export type ResendWebhookEventType =

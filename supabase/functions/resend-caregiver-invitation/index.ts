@@ -119,66 +119,122 @@ export async function handleResendCaregiverInvitation(
       );
     }
 
+    // Fail closed if server token encryption key is missing
+    const tokenEncKey = deps.tokenEncryptionKey ?? getEnv('EMAIL_TOKEN_ENCRYPTION_KEY');
+    if (!tokenEncKey || tokenEncKey.trim().length < 16) {
+      return jsonResponse({ error: 'TOKEN_ENCRYPTION_NOT_CONFIGURED' }, 500);
+    }
+
     // Rotate token hash atomically & reset 24h TTL
     const rawToken = generateSingleUseToken(32);
     const tokenHash = await sha256Hex(rawToken);
+    const sealedToken = await sealTokenPayload(rawToken, tokenEncKey);
     const nextExpiresIso = new Date(nowMs + INVITE_TTL_MS).toISOString();
     const nextCooldownIso = new Date(nowMs + RESEND_COOLDOWN_SEC * 1000).toISOString();
-    const nextResendCount = (inv.resend_count ?? 0) + 1;
-
-    await supabase
-      .from('device_caregiver_invitations')
-      .update({
-        token_sha256: tokenHash,
-        status: 'pending',
-        expires_at: nextExpiresIso,
-        last_sent_at: nowIso,
-        cooldown_until: nextCooldownIso,
-        resend_count: nextResendCount,
-      })
-      .eq('id', inv.id);
-
-    // Expire any stale queued outbox jobs for old rotated tokens & clear their payloads
-    await supabase
-      .from('email_outbox')
-      .update({ status: 'expired', protected_token_payload: null, updated_at: nowIso })
-      .eq('related_invitation_id', inv.id)
-      .in('status', ['queued', 'delayed']);
-
-    const tokenEncKey = deps.tokenEncryptionKey ?? getEnv('EMAIL_TOKEN_ENCRYPTION_KEY');
-    const sealedToken = await sealTokenPayload(rawToken, tokenEncKey);
     const ownerLabel = String(caller.user_metadata?.full_name || caller.email?.split('@')[0] || 'A WSG-01 Owner');
     const deviceName = String(dev.device_name || dev.name || `WSG-01 (${dev.id})`);
     const roomLabel = String(dev.room || 'Washroom');
     const roleLabel = inv.role === 'viewer' ? 'Monitor (View Alerts)' : 'Emergency Responder';
+    const resendSubject = `Reminder: WSG-01 Caregiver Invitation for ${deviceName}`;
 
-    const { data: outboxJob, error: outboxErr } = await supabase
-      .from('email_outbox')
-      .insert({
-        email_type: 'caregiver_invitation',
-        related_invitation_id: inv.id,
-        owner_user_id: caller.id,
-        device_id: dev.id,
-        recipient_email: inv.invitee_email,
-        subject: `Reminder: WSG-01 Caregiver Invitation for ${deviceName}`,
-        template_name: 'caregiver_invitation_v1',
-        template_vars: { ownerLabel, deviceName, roomLabel, roleLabel },
-        protected_token_payload: sealedToken,
-        idempotency_key: `invite:${inv.id}:resend:${nextResendCount}:${nowMs}`,
-        provider: 'resend',
-        status: 'processing',
-        attempt_count: 1,
-        max_attempts: 5,
-        next_attempt_at: nowIso,
-        expires_at: nextExpiresIso,
-        locked_by: `resend-invite-${nowMs}`,
-        locked_at: nowIso,
-      })
-      .select()
-      .single();
+    let nextResendCount = (inv.resend_count ?? 0) + 1;
+    let outboxJob: any = null;
+    let usedAtomicRpc = false;
 
-    if (outboxErr || !outboxJob) {
-      return jsonResponse({ error: 'OUTBOX_ENQUEUE_FAILED' }, 500);
+    if (typeof supabase.rpc === 'function') {
+      const { data: atomicRes, error: atomicErr } = await supabase.rpc('resend_caregiver_invitation_atomic', {
+        p_owner_user_id: caller.id,
+        p_invitation_id: inv.id,
+        p_new_token_sha256: tokenHash,
+        p_sealed_token_payload: sealedToken,
+        p_subject: resendSubject,
+        p_template_vars: { ownerLabel, deviceName, roomLabel, roleLabel },
+        p_expires_at: nextExpiresIso,
+        p_cooldown_until: nextCooldownIso,
+        p_now: nowIso,
+      });
+
+      if (!atomicErr && atomicRes) {
+        usedAtomicRpc = true;
+        if (atomicRes.error) {
+          const code = String(atomicRes.error);
+          const status = Number(atomicRes.status_code || 400);
+          if (code === 'RESEND_COOLDOWN_ACTIVE' && atomicRes.cooldown_until) {
+            const retryAfterSeconds = Math.max(1, Math.ceil((Date.parse(atomicRes.cooldown_until) - nowMs) / 1000));
+            return jsonResponse({ error: code, message: `Please wait ${retryAfterSeconds}s before resending`, retryAfterSeconds }, 429);
+          }
+          return jsonResponse({ error: code }, status);
+        }
+        nextResendCount = Number(atomicRes.resend_count ?? nextResendCount);
+        outboxJob = atomicRes.outbox_job;
+      } else if (atomicErr && (!deps.supabase || !/Unknown RPC|does not exist/i.test(String(atomicErr.message || '')))) {
+        return jsonResponse({ error: 'RESEND_PERSIST_FAILED' }, 500);
+      }
+    }
+
+    if (!usedAtomicRpc) {
+      if (!deps.supabase) {
+        return jsonResponse({ error: 'ATOMIC_RPC_REQUIRED' }, 500);
+      }
+      await supabase
+        .from('device_caregiver_invitations')
+        .update({
+          token_sha256: tokenHash,
+          status: 'pending',
+          expires_at: nextExpiresIso,
+          last_sent_at: nowIso,
+          cooldown_until: nextCooldownIso,
+          resend_count: nextResendCount,
+        })
+        .eq('id', inv.id);
+
+      await supabase
+        .from('email_outbox')
+        .update({ status: 'cancelled', protected_token_payload: null, cancelled_at: nowIso, updated_at: nowIso })
+        .eq('related_invitation_id', inv.id)
+        .in('status', ['queued', 'delayed']);
+
+      const { data: obxRow, error: outboxErr } = await supabase
+        .from('email_outbox')
+        .insert({
+          email_type: 'caregiver_invitation',
+          related_invitation_id: inv.id,
+          owner_user_id: caller.id,
+          device_id: dev.id,
+          recipient_email: inv.invitee_email,
+          subject: resendSubject,
+          template_name: 'caregiver_invitation_v1',
+          template_vars: { ownerLabel, deviceName, roomLabel, roleLabel },
+          protected_token_payload: sealedToken,
+          idempotency_key: `invite:${inv.id}:resend:${nextResendCount}:${nowMs}`,
+          provider: 'resend',
+          status: 'processing',
+          attempt_count: 1,
+          max_attempts: 5,
+          next_attempt_at: nowIso,
+          expires_at: nextExpiresIso,
+          locked_by: `resend-invite-${nowMs}`,
+          locked_at: nowIso,
+        })
+        .select()
+        .single();
+
+      if (outboxErr || !obxRow) {
+        // Restore previous token hash cleanly in mock fallback so token isn't silently invalidated without queued email
+        await supabase
+          .from('device_caregiver_invitations')
+          .update({
+            token_sha256: inv.token_sha256,
+            status: inv.status,
+            expires_at: inv.expires_at,
+            last_sent_at: inv.last_sent_at,
+            cooldown_until: inv.cooldown_until,
+            resend_count: inv.resend_count ?? 0,
+          })
+          .eq('id', inv.id);
+        return jsonResponse({ error: 'OUTBOX_ENQUEUE_FAILED' }, 500);
+      }
+      outboxJob = obxRow;
     }
 
     const provider = deps.emailProvider || new ResendEmailProvider({ apiKey: getEnv('RESEND_API_KEY') });
@@ -187,6 +243,7 @@ export async function handleResendCaregiverInvitation(
       replyToAddress: deps.replyToAddress || getEnv('RESEND_REPLY_TO_EMAIL') || undefined,
       appDeepLinkBase: deps.deepLinkBase || getEnv('WSG_INVITE_DEEP_LINK_BASE') || 'wsg01://invite',
       tokenEncryptionKey: tokenEncKey,
+      allowMockFallback: Boolean(deps.supabase),
       nowMs: () => nowMs,
     });
 

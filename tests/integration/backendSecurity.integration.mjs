@@ -152,6 +152,104 @@ async function run() {
     const revokedRead = await activeCg.client.from('emergency_events').select('*').eq('id', realEvtId);
     assert.equal(revokedRead.data?.length ?? 0, 0, 'Disabled/revoked caregiver must lose read access immediately');
 
+    // 5. Phase 2C: Identical-uptime retry of resolved emergency MUST NOT create second event;
+    // unlinked trusted_contacts matching email MUST NOT grant access without verified acceptance
+    await admin.from('emergency_events').update({ status: 'resolved' }).eq('id', realEvtId);
+    const retryResolved = await fetch(ingressUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-device-id': testDeviceId, 'x-device-token': rotatedSecret },
+      body: JSON.stringify({ deviceId: testDeviceId, eventId: dupEventId, timestamp: 42, trigger: 'RADAR_FALL' }),
+    });
+    assert.equal(retryResolved.status, 200);
+    const retryJson = await retryResolved.json();
+    assert.equal(retryJson.duplicate, true, 'Retrying old resolved event with identical uptime must be deduplicated');
+
+    await admin.from('trusted_contacts').insert({
+      device_id: testDeviceId,
+      owner_user_id: ownerA.id,
+      contact_user_id: null,
+      contact_email: pendingCg.email,
+      status: 'accepted',
+    });
+    const unlinkedDevs = await pendingCg.client.from('devices').select('id').eq('id', testDeviceId);
+    assert.equal(unlinkedDevs.data?.length ?? 0, 0, 'Unlinked matching email row must not grant device access');
+
+    // Phase 3A.1 HTTP Integration: GET on accept-caregiver-invitation must return 405 (no scanner GET consumption)
+    const acceptUrl = `${SUPABASE_URL}/functions/v1/accept-caregiver-invitation`;
+    const rGetAccept = await fetch(`${acceptUrl}?token=testtoken1234567890`);
+    assert.equal(rGetAccept.status, 405, 'HTTP GET must never consume caregiver invitation tokens');
+
+    // Unauthorized owner B cannot create caregiver invitation for Owner A device
+    const createInviteUrl = `${SUPABASE_URL}/functions/v1/create-caregiver-invitation`;
+    const rUnauthCreate = await fetch(createInviteUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerB.jwt}` },
+      body: JSON.stringify({ deviceId: testDeviceId, email: pendingCg.email }),
+    });
+    assert.equal(rUnauthCreate.status, 403, 'Owner B cannot invite caregivers to Owner A device');
+
+    // Authorized Owner A creates caregiver invitation -> atomic outbox enqueue + owner RPC shows pending
+    const rAuthCreate = await fetch(createInviteUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerA.jwt}` },
+      body: JSON.stringify({ deviceId: testDeviceId, email: activeCg.email, displayName: 'Active CG', role: 'responder' }),
+    });
+    assert.equal(rAuthCreate.status, 200, 'Owner A can invite caregiver via atomic RPC');
+    const jAuthCreate = await rAuthCreate.json();
+    assert.ok(jAuthCreate.invitationId, 'Expected invitationId from atomic create RPC');
+
+    const { data: ownerInvList, error: ownerInvErr } = await ownerA.client.rpc('get_owner_device_invitations', { p_device_id: testDeviceId });
+    assert.ifError(ownerInvErr);
+    assert.equal(ownerInvList.length, 1);
+    assert.equal(ownerInvList[0].invitation_status, 'pending');
+
+    // Immediate resend hits 60s cooldown (429)
+    const rCooldownResend = await fetch(`${SUPABASE_URL}/functions/v1/resend-caregiver-invitation`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerA.jwt}` },
+      body: JSON.stringify({ invitationId: jAuthCreate.invitationId }),
+    });
+    assert.equal(rCooldownResend.status, 429, 'Immediate resend must enforce 60s cooldown');
+
+    // Signed Resend webhook invalid signature -> 401
+    const rBadWebhook = await fetch(`${SUPABASE_URL}/functions/v1/resend-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'svix-id': `svix-bad-${suffix}`,
+        'svix-timestamp': String(Math.floor(Date.now() / 1000)),
+        'svix-signature': 'v1,invalidsig',
+      },
+      body: JSON.stringify({ type: 'email.delivered', data: { email_id: `re_int_${suffix}` } }),
+    });
+    assert.equal(rBadWebhook.status, 401, 'Invalid Svix webhook signature must be rejected 401');
+
+    // Valid Svix HMAC webhook for pre-commit message buffers cleanly (applied: false)
+    const whBody = JSON.stringify({ type: 'email.delivered', data: { email_id: `re_int_${suffix}` } });
+    const whTs = String(Math.floor(Date.now() / 1000));
+    const whId = `svix-ok-${suffix}`;
+    const whKeyBytes = Buffer.from('c3VwZXItc2VjcmV0LXN2aXgtc2lnbmluZy1rZXktMzJi', 'base64');
+    const whSig = crypto.createHmac('sha256', whKeyBytes).update(`${whId}.${whTs}.${whBody}`).digest('base64');
+    const rOkWebhook = await fetch(`${SUPABASE_URL}/functions/v1/resend-webhook`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'svix-id': whId,
+        'svix-timestamp': whTs,
+        'svix-signature': `v1,${whSig}`,
+      },
+      body: whBody,
+    });
+    assert.equal(rOkWebhook.status, 200, 'Valid signed Svix webhook must succeed');
+
+    // Owner revokes pending invitation -> cancels outbox job cleanly
+    const rRevoke = await fetch(`${SUPABASE_URL}/functions/v1/revoke-caregiver-access`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerA.jwt}` },
+      body: JSON.stringify({ invitationId: jAuthCreate.invitationId }),
+    });
+    assert.equal(rRevoke.status, 200, 'Owner A can revoke invitation atomically');
+
     console.log('[PASS] Real Supabase database & Edge Function security suite succeeded.');
   } finally {
     await admin.from('devices').delete().in('id', [testDeviceId, unclaimedDeviceId]);

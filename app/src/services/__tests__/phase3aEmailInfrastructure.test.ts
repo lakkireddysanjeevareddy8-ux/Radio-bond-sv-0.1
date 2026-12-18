@@ -111,25 +111,28 @@ class Phase3AInMemoryDb {
           const existing = db.email_webhook_events.find(
             (e) => e.provider === 'resend' && e.svix_id === args.p_svix_id
           );
-          if (existing) return { data: { duplicate: true, applied: false }, error: null };
-          db.email_webhook_events.push({
+          if (existing) return { data: { duplicate: true, applied: false, buffered: false }, error: null };
+          const evRow = {
             provider: 'resend',
             svix_id: args.p_svix_id,
             provider_message_id: args.p_provider_message_id,
             event_type: args.p_event_type,
             event_timestamp: args.p_event_timestamp,
-          });
+            applied: false,
+          };
+          db.email_webhook_events.push(evRow);
           const job = db.email_outbox.find((j) => j.provider_message_id === args.p_provider_message_id);
-          if (!job) return { data: { duplicate: false, applied: false }, error: null };
+          if (!job) return { data: { duplicate: false, applied: false, buffered: true }, error: null };
           const { nextStatus, upgraded } = resolveMonotonicEmailStatus(job.status, args.p_event_type);
           if (upgraded) {
             job.status = nextStatus;
-            if (['delivered', 'bounced', 'failed', 'expired'].includes(nextStatus)) {
+            if (['delivered', 'bounced', 'failed', 'expired', 'cancelled'].includes(nextStatus)) {
               job.protected_token_payload = null;
             }
             if (args.p_error_reason) job.last_error_message = args.p_error_reason;
           }
-          return { data: { duplicate: false, applied: upgraded, status: job.status }, error: null };
+          evRow.applied = true;
+          return { data: { duplicate: false, applied: upgraded, buffered: false, status: job.status }, error: null };
         }
         return { data: null, error: { message: `Unknown RPC ${fn}` } };
       },
@@ -371,7 +374,7 @@ describe('Phase 3A Transactional Email Outbox, Resend Provider & Caregiver Invit
       provider_message_id: 're_msg_wh1',
       idempotency_key: 'idem-wh-1',
       status: 'provider_accepted',
-      protected_token_payload: 'plain_shortlived:should_clear',
+      protected_token_payload: 'aesgcm:sealed.payload_to_clear',
     });
 
     const deliveredPayload = JSON.stringify({
@@ -480,7 +483,7 @@ describe('Phase 3A Transactional Email Outbox, Resend Provider & Caregiver Invit
         headers: { Authorization: `Bearer jwt:${STRANGER_ID}` },
         body: JSON.stringify({ deviceId: 'WSG-EMAIL-1', email: 'newuser@wsg.test' }),
       }),
-      { supabase: client, emailProvider: captureProvider, nowFn: () => db.nowMs }
+      { supabase: client, emailProvider: captureProvider, nowFn: () => db.nowMs, tokenEncryptionKey: ENC_KEY_B64 }
     );
     expect(unauthInvite.status).toBe(403);
 
@@ -491,7 +494,7 @@ describe('Phase 3A Transactional Email Outbox, Resend Provider & Caregiver Invit
         headers: { Authorization: `Bearer jwt:${OWNER_ID}` },
         body: JSON.stringify({ deviceId: 'WSG-EMAIL-1', email: 'newuser@wsg.test' }),
       }),
-      { supabase: client, emailProvider: captureProvider, nowFn: () => db.nowMs }
+      { supabase: client, emailProvider: captureProvider, nowFn: () => db.nowMs, tokenEncryptionKey: ENC_KEY_B64 }
     );
     const jNew = await rNew.json();
     expect(rNew.status).toBe(200);
@@ -506,7 +509,7 @@ describe('Phase 3A Transactional Email Outbox, Resend Provider & Caregiver Invit
         headers: { Authorization: `Bearer jwt:${OWNER_ID}` },
         body: JSON.stringify({ invitationId: jNew.invitationId }),
       }),
-      { supabase: client, emailProvider: captureProvider, nowFn: () => db.nowMs + 10_000 }
+      { supabase: client, emailProvider: captureProvider, nowFn: () => db.nowMs + 10_000, tokenEncryptionKey: ENC_KEY_B64 }
     );
     expect(rCooldown.status).toBe(429);
     expect((await rCooldown.json()).error).toBe('RESEND_COOLDOWN_ACTIVE');
@@ -519,7 +522,7 @@ describe('Phase 3A Transactional Email Outbox, Resend Provider & Caregiver Invit
         headers: { Authorization: `Bearer jwt:${OWNER_ID}` },
         body: JSON.stringify({ invitationId: jNew.invitationId }),
       }),
-      { supabase: client, emailProvider: captureProvider, nowFn: () => db.nowMs }
+      { supabase: client, emailProvider: captureProvider, nowFn: () => db.nowMs, tokenEncryptionKey: ENC_KEY_B64 }
     );
     expect(rResend.status).toBe(200);
     expect(issuedTokens).toHaveLength(2);
@@ -622,7 +625,7 @@ describe('Phase 3A Transactional Email Outbox, Resend Provider & Caregiver Invit
         headers: { Authorization: `Bearer jwt:${OWNER_ID}` },
         body: JSON.stringify({ deviceId: 'WSG-EMAIL-1', email: 'existing.cg@wsg.test' }),
       }),
-      { supabase: client, emailProvider: wrappedProvider, nowFn: () => db.nowMs }
+      { supabase: client, emailProvider: wrappedProvider, nowFn: () => db.nowMs, tokenEncryptionKey: ENC_KEY_B64 }
     );
 
     const expRes = await handleAcceptCaregiverInvitation(

@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(28);
+SELECT plan(44);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -196,6 +196,225 @@ SELECT lives_ok(
 SELECT throws_ok(
   $$ SELECT public.get_owner_device_secret('WSG-PGTAP-A') $$,
   'P0001', NULL, 'Former Owner A immediately loses secret access after ownership transfer'
+);
+
+-- 9. Phase 2C: Unlinked Email Fallback Rejection & Atomic Ingress + Outbox + Strict Reboot Guard
+INSERT INTO public.devices (id, owner_user_id, name, device_name)
+VALUES ('WSG-PGTAP-2C', '11111111-1111-4111-8111-111111111111', 'Bath 2C', 'WSG-PGTAP-2C');
+
+INSERT INTO public.trusted_contacts (device_id, owner_user_id, contact_user_id, contact_email, status)
+VALUES ('WSG-PGTAP-2C', '11111111-1111-4111-8111-111111111111', NULL, 'unrelated@wsg.test', 'accepted');
+
+INSERT INTO public.notification_devices (user_id, push_token, is_active)
+VALUES ('11111111-1111-4111-8111-111111111111', 'ExponentPushToken[PGTAP_OWNER_A]', true)
+ON CONFLICT (user_id, push_token) DO NOTHING;
+
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  public.is_device_caregiver('WSG-PGTAP-2C'),
+  false,
+  'Unlinked trusted_contacts row (contact_user_id IS NULL) MUST NOT grant access by matching email alone'
+);
+
+RESET ROLE;
+SELECT ok(
+  NOT has_function_privilege('authenticated', 'public.ingest_emergency_atomic(uuid, text, uuid, text, text, text, text, text, boolean, timestamptz, timestamptz, text, bigint, double precision, double precision, boolean, jsonb, text, text)', 'EXECUTE'),
+  'authenticated clients cannot call internal ingest_emergency_atomic RPC directly'
+);
+
+SELECT is(
+  (public.ingest_emergency_atomic(
+    '88888888-1111-4111-8111-111111111111'::uuid,
+    'WSG-PGTAP-2C',
+    '11111111-1111-4111-8111-111111111111'::uuid,
+    'EVT-ATOMIC-1',
+    'emergency',
+    'critical',
+    'fall_or_immobility',
+    'RADAR_FALL',
+    false,
+    '2026-12-18T10:00:00Z'::timestamptz,
+    '2026-12-18T10:00:00Z'::timestamptz,
+    '120',
+    120,
+    NULL, NULL, false, '{}'::jsonb, 'Emergency', 'Body'
+  ) ->> 'duplicate')::boolean,
+  false,
+  'ingest_emergency_atomic creates new emergency cleanly'
+);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.emergency_notification_outbox WHERE emergency_event_id = '88888888-1111-4111-8111-111111111111'::uuid),
+  1,
+  'ingest_emergency_atomic atomically enqueues durable outbox job inside the same transaction'
+);
+
+UPDATE public.emergency_events SET status = 'resolved' WHERE id = '88888888-1111-4111-8111-111111111111'::uuid;
+
+SELECT is(
+  (public.ingest_emergency_atomic(
+    '88888888-2222-4222-8222-222222222222'::uuid,
+    'WSG-PGTAP-2C',
+    '11111111-1111-4111-8111-111111111111'::uuid,
+    'EVT-ATOMIC-1',
+    'emergency',
+    'critical',
+    'fall_or_immobility',
+    'RADAR_FALL',
+    false,
+    '2026-12-18T11:00:00Z'::timestamptz,
+    '2026-12-18T11:00:00Z'::timestamptz,
+    '120',
+    120,
+    NULL, NULL, false, '{}'::jsonb, 'Emergency', 'Body'
+  ) ->> 'duplicate')::boolean,
+  true,
+  'Retrying an already-resolved event with identical uptime (120 == 120) MUST NOT generate a new emergency'
+);
+
+SELECT is(
+  (public.ingest_emergency_atomic(
+    '88888888-3333-4333-8333-333333333333'::uuid,
+    'WSG-PGTAP-2C',
+    '11111111-1111-4111-8111-111111111111'::uuid,
+    'EVT-ATOMIC-1',
+    'emergency',
+    'critical',
+    'fall_or_immobility',
+    'RADAR_FALL',
+    false,
+    '2026-12-18T11:05:00Z'::timestamptz,
+    '2026-12-18T11:05:00Z'::timestamptz,
+    '5',
+    5,
+    NULL, NULL, false, '{}'::jsonb, 'Emergency', 'Body'
+  ) ->> 'reboot_disambiguated')::boolean,
+  true,
+  'True ESP32 reboot monotonic wrap (5 < 120 after >60s) disambiguates cleanly and persists new alarm'
+);
+
+-- 8. Phase 3A & 3A.1 Email Outbox, Atomic Invitations & Buffered Webhooks (Assertions 35-44)
+SET LOCAL ROLE anon;
+SELECT throws_ok(
+  $$ SELECT count(*) FROM public.email_outbox $$,
+  '42501', NULL, 'anon is denied table access to email_outbox'
+);
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-4111-8111-111111111111', true);
+SELECT set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","email":"ownera@wsg.test","role":"authenticated"}', true);
+
+SELECT throws_ok(
+  $$ SELECT count(*) FROM public.email_outbox $$,
+  '42501', NULL, 'authenticated owner is denied direct REST access to email_outbox'
+);
+SELECT throws_ok(
+  $$ SELECT count(*) FROM public.email_webhook_events $$,
+  '42501', NULL, 'authenticated users cannot query raw email_webhook_events'
+);
+
+RESET ROLE;
+
+SELECT throws_ok(
+  $$ INSERT INTO public.email_outbox (email_type, recipient_email, subject, template_name, protected_token_payload, idempotency_key)
+     VALUES ('caregiver_invitation', 'x@wsg.test', 'Test', 'caregiver_invitation_v1', 'plain_shortlived:raw', 'bad-plain-1') $$,
+  '23514', NULL, 'DB CHECK constraint forbids unencrypted plain_shortlived tokens in email_outbox'
+);
+
+SELECT ok(
+  NOT has_function_privilege('authenticated', 'public.create_caregiver_invitation_atomic(uuid, text, text, text, text, text, text, text, text, jsonb, timestamptz, timestamptz, timestamptz)', 'EXECUTE'),
+  'authenticated role cannot bypass create-caregiver-invitation Edge Function to call atomic RPC directly'
+);
+
+-- Atomic invite creation + resend token rotation cancels old outbox job cleanly
+WITH created AS (
+  SELECT public.create_caregiver_invitation_atomic(
+    '11111111-1111-4111-8111-111111111111'::uuid,
+    'WSG-PGTAP-2C',
+    'unrelated@wsg.test',
+    encode(sha256('pgtap-tok-1'::bytea), 'hex'),
+    'aesgcm:iv1.ct1',
+    'responder',
+    'Unrelated',
+    'Family',
+    'Invite',
+    '{}'::jsonb,
+    now() + interval '24 hours',
+    now() - interval '1 minute',
+    now()
+  ) AS res
+)
+SELECT is(
+  (SELECT (res -> 'outbox_job' ->> 'id') IS NOT NULL FROM created),
+  true,
+  'create_caregiver_invitation_atomic creates invitation and encrypted outbox job atomically'
+);
+
+SELECT is(
+  (
+    SELECT (public.resend_caregiver_invitation_atomic(
+      '11111111-1111-4111-8111-111111111111'::uuid,
+      (SELECT id FROM public.device_caregiver_invitations WHERE device_id = 'WSG-PGTAP-2C' AND invitee_email = 'unrelated@wsg.test' LIMIT 1),
+      encode(sha256('pgtap-tok-2'::bytea), 'hex'),
+      'aesgcm:iv2.ct2',
+      'Resend',
+      '{}'::jsonb,
+      now() + interval '24 hours',
+      now() + interval '60 seconds',
+      now()
+    ) ->> 'resend_count')::int
+  ),
+  1,
+  'resend_caregiver_invitation_atomic rotates token hash and enqueues replacement outbox row atomically'
+);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.email_outbox WHERE device_id = 'WSG-PGTAP-2C' AND status = 'cancelled' AND protected_token_payload IS NULL),
+  1,
+  'Superseded outbox job from resend is cancelled with protected_token_payload wiped to NULL'
+);
+
+-- Pre-commit buffered webhook is replayed cleanly when worker stores provider_message_id
+SELECT is(
+  (public.apply_resend_webhook_event(
+    'svix-precommit-1',
+    're_precommit_msg_1',
+    'email.delivered',
+    now(),
+    NULL,
+    '{"type":"email.delivered"}'::jsonb
+  ) ->> 'buffered')::boolean,
+  true,
+  'Signed webhook arriving BEFORE worker commits provider_message_id is buffered cleanly'
+);
+
+SELECT is(
+  (
+    SELECT (public.store_outbox_provider_accepted(
+      (SELECT id FROM public.email_outbox WHERE device_id = 'WSG-PGTAP-2C' AND status = 'processing' LIMIT 1),
+      'resend',
+      're_precommit_msg_1',
+      now()
+    ) ->> 'status')
+  ),
+  'delivered',
+  'store_outbox_provider_accepted commits provider_message_id and replays buffered webhook to delivered'
+);
+
+-- Atomic invite acceptance activates device_caregivers AND revocation removes access cleanly
+SELECT is(
+  (public.accept_caregiver_invitation_v2_atomic(
+    '66666666-6666-4666-8666-666666666666'::uuid,
+    'unrelated@wsg.test',
+    'Unrelated User',
+    encode(sha256('pgtap-tok-2'::bytea), 'hex'),
+    NULL,
+    now()
+  ) ->> 'device_id'),
+  'WSG-PGTAP-2C',
+  'accept_caregiver_invitation_v2_atomic consumes token and grants device_caregivers access atomically'
 );
 
 SELECT * FROM finish();
