@@ -617,7 +617,12 @@ class EmergencyContactServiceClass {
     status: string;
     trigger?: string;
     detectedAt: string;
+    acknowledgedBy?: string;
     acknowledgedAt?: string;
+    respondingUserId?: string | null;
+    respondingActorName?: string | null;
+    respondingAt?: string | null;
+    isTest?: boolean;
     resolvedAt?: string;
     locationShared: boolean;
     source: string;
@@ -631,6 +636,7 @@ class EmergencyContactServiceClass {
       failedAt?: string;
       failureReason?: string;
     }>;
+    acknowledgements?: import('../types').EmergencyAcknowledgementEntry[];
   }>> {
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -641,12 +647,19 @@ class EmergencyContactServiceClass {
         .select(`
           id,
           device_id,
+          owner_user_id,
+          external_event_id,
           event_type,
           severity,
           status,
+          is_test,
           trigger,
           detected_at,
+          acknowledged_by,
           acknowledged_at,
+          responding_user_id,
+          responding_actor_name,
+          responding_at,
           resolved_at,
           location_shared,
           source,
@@ -659,11 +672,22 @@ class EmergencyContactServiceClass {
             delivered_at,
             failed_at,
             failure_reason
+          ),
+          emergency_acknowledgements (
+            id,
+            emergency_event_id,
+            device_id,
+            actor_user_id,
+            actor_name,
+            actor_email,
+            actor_role,
+            action,
+            note,
+            created_at
           )
         `)
-        .eq('owner_user_id', user.id)
         .order('detected_at', { ascending: false })
-        .limit(25);
+        .limit(40);
 
       if (error || !data) {
         return [];
@@ -672,12 +696,19 @@ class EmergencyContactServiceClass {
       return data.map((ev: any) => ({
         id: ev.id,
         deviceId: ev.device_id,
+        ownerUserId: ev.owner_user_id,
+        externalEventId: ev.external_event_id,
         eventType: ev.event_type,
         severity: ev.severity,
         status: ev.status,
+        isTest: Boolean(ev.is_test),
         trigger: ev.trigger || ev.source || 'Emergency',
         detectedAt: ev.detected_at,
+        acknowledgedBy: ev.acknowledged_by,
         acknowledgedAt: ev.acknowledged_at,
+        respondingUserId: ev.responding_user_id || null,
+        respondingActorName: ev.responding_actor_name || null,
+        respondingAt: ev.responding_at || null,
         resolvedAt: ev.resolved_at,
         locationShared: Boolean(ev.location_shared),
         source: ev.source || 'voice_keyword',
@@ -690,6 +721,18 @@ class EmergencyContactServiceClass {
           deliveredAt: n.delivered_at,
           failedAt: n.failed_at,
           failureReason: n.failure_reason,
+        })),
+        acknowledgements: (ev.emergency_acknowledgements || []).map((a: any) => ({
+          id: a.id,
+          emergencyEventId: a.emergency_event_id,
+          deviceId: a.device_id,
+          actorUserId: a.actor_user_id,
+          actorName: a.actor_name,
+          actorEmail: a.actor_email,
+          actorRole: a.actor_role,
+          action: a.action,
+          note: a.note,
+          createdAt: a.created_at,
         })),
       }));
     } catch (err) {

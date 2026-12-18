@@ -497,6 +497,20 @@ export class DeviceCommunicationService {
       // 3. Update Supabase emergency_events using UUID or external_event_id without silent auth failures
       const user = useAppStore.getState().user;
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventId);
+      if (isUuid && typeof (supabase as any).rpc === 'function') {
+        try {
+          const actorName =
+            user?.user_metadata?.full_name ||
+            user?.user_metadata?.name ||
+            user?.email?.split('@')[0] ||
+            'Family Responder';
+          await (supabase as any).rpc('acknowledge_emergency_synchronized', {
+            p_event_id: eventId,
+            p_action: 'responding',
+            p_actor_name: actorName,
+          });
+        } catch {}
+      }
       const evUpdate = supabase
         .from('emergency_events')
         .update({

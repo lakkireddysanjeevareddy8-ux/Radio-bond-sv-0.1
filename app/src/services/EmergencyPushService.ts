@@ -256,6 +256,10 @@ class EmergencyPushServiceClass {
         }
       }
 
+      if (token) {
+        await this.saveCurrentInstallationToken(token);
+      }
+
       return token;
     } catch (err) {
       console.warn('[EmergencyPushService] Registration error:', err);
@@ -338,7 +342,121 @@ class EmergencyPushServiceClass {
       minutesOffline,
     });
   }
+
+  private async saveCurrentInstallationToken(token: string): Promise<void> {
+    try {
+      const { storage } = require('../utils/storage');
+      await storage.setJSON('wsg_current_expo_push_token', {
+        token,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {}
+  }
+
+  public async deactivateCurrentInstallationToken(): Promise<{
+    success: boolean;
+    deactivatedCount?: number;
+  }> {
+    try {
+      const { storage } = require('../utils/storage');
+      const cached = (await storage.getJSON('wsg_current_expo_push_token')) as { token?: string } | null;
+      let token = cached?.token || null;
+
+      if (!token) {
+        try {
+          const Notifications = require('expo-notifications');
+          const { status } = await Notifications.getPermissionsAsync();
+          if (status === 'granted') {
+            const tokenResp = await Notifications.getExpoPushTokenAsync();
+            token = tokenResp?.data || null;
+          }
+        } catch {}
+      }
+
+      if (!token) {
+        return { success: true, deactivatedCount: 0 };
+      }
+
+      let deactivatedCount = 0;
+      const { supabase } = require('./supabaseClient');
+      if (typeof (supabase as any).rpc === 'function') {
+        const { data, error } = await (supabase as any).rpc('deactivate_user_push_token', {
+          p_push_token: token,
+        });
+        if (!error && data?.success) {
+          deactivatedCount =
+            Number(data.deactivated_notification_devices || 0) +
+            Number(data.deactivated_device_push_tokens || 0);
+        }
+      }
+
+      try {
+        await storage.removeItem('wsg_current_expo_push_token');
+      } catch {}
+
+      return { success: true, deactivatedCount };
+    } catch (err) {
+      console.warn('[EmergencyPushService] deactivateCurrentInstallationToken error:', err);
+      return { success: false };
+    }
+  }
+
+  public async getPushReadinessSummary(): Promise<PushReadinessSummary> {
+    try {
+      const granted = await this.checkNotificationPermission();
+      const { storage } = require('../utils/storage');
+      const cached = (await storage.getJSON('wsg_current_expo_push_token')) as { token?: string } | null;
+      const token = cached?.token || null;
+      return {
+        permissionStatus: granted ? 'granted' : 'denied',
+        hasExpoToken: Boolean(token),
+        registeredTokenPrefix: token ? `${token.slice(0, 22)}...` : null,
+      };
+    } catch {
+      return {
+        permissionStatus: 'undetermined',
+        hasExpoToken: false,
+        registeredTokenPrefix: null,
+      };
+    }
+  }
+
+  public async triggerCaregiverReadinessTestNotification(
+    deviceName?: string
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const granted = await this.checkNotificationPermission();
+      if (!granted) {
+        return {
+          success: false,
+          error: 'Notification permission is not enabled on this phone. Enable alerts in Settings first.',
+        };
+      }
+      const Notifications = require('expo-notifications');
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'TEST READY — WSG-01 Family Safety',
+          body: `Notification channel verified for ${deviceName || 'shared WSG-01 devices'}. No real emergency triggered.`,
+          sound: 'default',
+          data: {
+            type: 'WSG01_READINESS_TEST',
+            isTest: true,
+          },
+        },
+        trigger: null,
+      });
+      return { success: true };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Unable to trigger local test notification.' };
+    }
+  }
 }
 
 export const EmergencyPushService = new EmergencyPushServiceClass();
+
+export interface PushReadinessSummary {
+  permissionStatus: string;
+  hasExpoToken: boolean;
+  registeredTokenPrefix: string | null;
+}
 

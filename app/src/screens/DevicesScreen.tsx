@@ -931,7 +931,7 @@ export const DevicesScreen: React.FC = () => {
               </View>
 
               <Text style={styles.activeDeviceSub} numberOfLines={1} ellipsizeMode="tail">
-                {activeDevice?.room || 'Main Bathroom'} • ID: {logicalDeviceId} {bleMacAddress ? `• MAC: ${bleMacAddress}` : ''}
+                {activeDevice?.room || 'Main Bathroom'} • {activeDevice?.isShared ? `Caregiver (${activeDevice?.caregiverRole === 'viewer' ? 'Viewer' : 'Responder'})` : `Owner • ID: ${logicalDeviceId}`} {bleMacAddress && !activeDevice?.isShared ? `• MAC: ${bleMacAddress}` : ''}
               </Text>
             </View>
           </View>
@@ -1106,89 +1106,125 @@ export const DevicesScreen: React.FC = () => {
               <Text style={styles.deviceActionBtnText}>3D Room</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[styles.deviceActionBtn, { backgroundColor: colors.primary }]}
-              onPress={() => navigation.navigate('Settings')}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.deviceActionBtnText}>Configure</Text>
-            </TouchableOpacity>
+            {!activeDevice?.isShared && (
+              <>
+                <TouchableOpacity
+                  style={[styles.deviceActionBtn, { backgroundColor: colors.primary }]}
+                  onPress={() => navigation.navigate('Settings')}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.deviceActionBtnText}>Configure</Text>
+                </TouchableOpacity>
 
-            <TouchableOpacity
-              style={[styles.deviceActionBtn, styles.deviceActionBtnOutline]}
-              onPress={handleOpenRename}
-              activeOpacity={0.8}
-            >
-              <Text style={[styles.deviceActionBtnText, { color: colors.textSecondary }]}>Rename</Text>
-            </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.deviceActionBtn, styles.deviceActionBtnOutline]}
+                  onPress={handleOpenRename}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.deviceActionBtnText, { color: colors.textSecondary }]}>Rename</Text>
+                </TouchableOpacity>
 
-            {connStatus === 'connected' ? (
-              <TouchableOpacity
-                style={[styles.deviceActionBtn, { backgroundColor: '#FEE2E2' }]}
-                onPress={() => connDisconnect()}
-                accessibilityRole="button"
-                accessibilityLabel="Disconnect device"
-              >
-                <X size={13} color="#DC2626" style={{ marginRight: 2 }} />
-                <Text style={[styles.deviceActionBtnText, { color: '#DC2626' }]}>Disconnect</Text>
-              </TouchableOpacity>
-            ) : (
-              <TouchableOpacity
-                style={[styles.deviceActionBtn, { backgroundColor: '#E0F2FE' }]}
-                onPress={() => ConnectionManager.retry()}
-                accessibilityRole="button"
-                accessibilityLabel="Retry connection"
-              >
-                <RefreshCw size={13} color="#0284C7" style={{ marginRight: 2 }} />
-                <Text style={[styles.deviceActionBtnText, { color: '#0284C7' }]}>Retry</Text>
-              </TouchableOpacity>
+                {connStatus === 'connected' ? (
+                  <TouchableOpacity
+                    style={[styles.deviceActionBtn, { backgroundColor: '#FEE2E2' }]}
+                    onPress={() => connDisconnect()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Disconnect device"
+                  >
+                    <X size={13} color="#DC2626" style={{ marginRight: 2 }} />
+                    <Text style={[styles.deviceActionBtnText, { color: '#DC2626' }]}>Disconnect</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <TouchableOpacity
+                    style={[styles.deviceActionBtn, { backgroundColor: '#E0F2FE' }]}
+                    onPress={() => ConnectionManager.retry()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry connection"
+                  >
+                    <RefreshCw size={13} color="#0284C7" style={{ marginRight: 2 }} />
+                    <Text style={[styles.deviceActionBtnText, { color: '#0284C7' }]}>Retry</Text>
+                  </TouchableOpacity>
+                )}
+              </>
             )}
           </View>
         </View>
 
-        {/* ================= OTHER REGISTERED DEVICES ================= */}
-        {otherDevices.length > 0 && (
-          <View style={{ marginTop: spacing.sm, marginBottom: spacing.sm }}>
-            <Text style={{ ...typography.h3, fontSize: 13, color: colors.textPrimary, marginBottom: spacing.xs }}>
-              Other Registered Devices ({otherDevices.length})
-            </Text>
-            {otherDevices.map((dev) => (
+        {/* ================= MY DEVICES vs SHARED DEVICES ================= */}
+        {devices.length > 0 && (() => {
+          const myOwnedList = devices.filter((d) => !(d.userRole === 'SHARED_VIEWER' || d.isShared));
+          const sharedCaregiverList = devices.filter((d) => d.userRole === 'SHARED_VIEWER' || d.isShared);
+          const renderSectionDevice = (dev: any) => {
+            const isActive = dev.deviceId === (activeDeviceId || connConnectedDevice?.id);
+            const isShared = Boolean(dev.userRole === 'SHARED_VIEWER' || dev.isShared);
+            const verifiedOnline = Boolean(dev.isOnline);
+            return (
               <TouchableOpacity
                 key={dev.deviceId}
-                style={styles.otherDeviceItem}
+                style={[
+                  styles.otherDeviceItem,
+                  isActive && { borderColor: colors.primary, backgroundColor: '#EFF6FF' },
+                  dev.hasActiveEmergency && { borderColor: '#DC2626', backgroundColor: '#FEF2F2' },
+                ]}
                 onPress={() => {
                   setActiveDeviceId(dev.deviceId);
-                  setDeviceConfig({
-                    deviceId: dev.deviceId,
-                    deviceName: `${dev.name} — ${dev.room}`,
-                    stillnessThreshold: 25,
-                    responseTimeout: 15,
-                    voiceDetectionEnabled: true,
-                    speakerEnabled: true,
-                    emergencyKeywords: ['HELP', 'EMERGENCY'],
-                    voiceSensitivity: 'Medium',
-                    emergencyEscalation: 'VOICE_AND_ALERT',
-                  });
                 }}
               >
                 <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Cpu size={16} color="#64748B" />
+                  <Cpu size={16} color={dev.hasActiveEmergency ? '#DC2626' : verifiedOnline ? colors.primary : '#64748B'} />
                   <View style={{ flex: 1, marginLeft: 8 }}>
-                    <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textPrimary }} numberOfLines={1}>
-                      {dev.name}
-                    </Text>
-                    <Text style={{ fontSize: 11, color: colors.textSecondary }} numberOfLines={1}>
-                      {dev.model} • {dev.room}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: colors.textPrimary }} numberOfLines={1}>
+                        {dev.name}
+                      </Text>
+                      <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, backgroundColor: isShared ? '#E0E7FF' : '#DCFCE7' }}>
+                        <Text style={{ fontSize: 10, fontWeight: '700', color: isShared ? '#3730A3' : '#166534' }}>
+                          {isShared ? (dev.caregiverRole === 'viewer' ? 'Caregiver • Viewer' : 'Caregiver • Responder') : 'Owner'}
+                        </Text>
+                      </View>
+                      {dev.hasActiveEmergency && (
+                        <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 999, backgroundColor: '#FEE2E2' }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: '#B91C1C' }}>ACTIVE EMERGENCY</Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }} numberOfLines={1}>
+                      {dev.room || 'Washroom'} • {verifiedOnline ? 'Online' : 'Offline / Stale'} • Last: {dev.lastSeen || 'Never'}
+                      {typeof dev.batteryPct === 'number' ? ` • Battery ${dev.batteryPct}%` : ''}
+                      {dev.monitoringStatus ? ` • Monitor: ${dev.monitoringStatus}` : ''}
                     </Text>
                   </View>
-                  <View style={styles.switchDeviceBtn}>
-                    <Text style={styles.switchDeviceBtnText}>SELECT</Text>
+                  <View style={[styles.switchDeviceBtn, isActive && { backgroundColor: colors.primary }]}>
+                    <Text style={[styles.switchDeviceBtnText, isActive && { color: '#FFFFFF' }]}>
+                      {isActive ? 'ACTIVE' : 'VIEW'}
+                    </Text>
                   </View>
                 </View>
               </TouchableOpacity>
-            ))}
-          </View>
-        )}
+            );
+          };
+
+          return (
+            <View style={{ marginTop: spacing.sm, marginBottom: spacing.sm, gap: spacing.sm }}>
+              {myOwnedList.length > 0 && (
+                <View>
+                  <Text style={{ ...typography.h3, fontSize: 13, color: colors.textPrimary, marginBottom: spacing.xs }}>
+                    My Devices ({myOwnedList.length})
+                  </Text>
+                  {myOwnedList.map(renderSectionDevice)}
+                </View>
+              )}
+              {sharedCaregiverList.length > 0 && (
+                <View>
+                  <Text style={{ ...typography.h3, fontSize: 13, color: colors.textPrimary, marginBottom: spacing.xs }}>
+                    Shared Devices — Family Safety ({sharedCaregiverList.length})
+                  </Text>
+                  {sharedCaregiverList.map(renderSectionDevice)}
+                </View>
+              )}
+            </View>
+          );
+        })()}
       </View>
 
       {/* Rename Modal */}

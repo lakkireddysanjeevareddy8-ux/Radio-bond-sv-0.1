@@ -201,8 +201,13 @@ export async function handleEmergencyPushDispatch(
 
     const trigger = String(record.trigger || record.source || 'EMERGENCY');
     const timestamp = record.detected_at || record.created_at || record.event_time || new Date().toISOString();
+    const isCaregiverTest = Boolean(
+      trigger === 'CAREGIVER_TEST' ||
+        record.metadata?.caregiver_test_mode === true
+    );
     const isTest = Boolean(
-      record.is_test === true ||
+      isCaregiverTest ||
+        record.is_test === true ||
         trigger === 'TEST' ||
         trigger === 'APP_TEST' ||
         record.source === 'test' ||
@@ -229,60 +234,75 @@ export async function handleEmergencyPushDispatch(
       if (oDevs) ownerTokens.push(...oDevs);
     }
 
-    // 2. Fetch active, enabled caregivers ONLY for non-test emergencies
+    // 2. Fetch active, enabled caregivers for live emergencies OR explicit owner-authorized caregiver test alerts
     const trustedUserIds: string[] = [];
-    if (!isTest) {
-      const { data: contacts } = await supabase
-        .from('emergency_contacts')
-        .select('id, priority, is_enabled')
-        .eq('owner_user_id', verifiedOwnerId)
-        .eq('is_enabled', true)
-        .order('priority', { ascending: true });
-
-      if (contacts && contacts.length > 0) {
-        const contactIds = contacts.map((c: any) => c.id);
-        const { data: linked } = await supabase
-          .from('trusted_contact_users')
-          .select('contact_user_id, contact_id')
-          .in('contact_id', contactIds)
-          .eq('status', 'active');
-
-        for (const l of linked || []) {
-          if (l?.contact_user_id && !trustedUserIds.includes(l.contact_user_id)) {
-            trustedUserIds.push(l.contact_user_id);
-            authorizedUserIds.add(l.contact_user_id);
-          }
-        }
-      }
-
+    if (!isTest || isCaregiverTest) {
+      const revokedCaregiverIds = new Set<string>();
       try {
         const { data: unifiedCaregivers } = await supabase
           .from('device_caregivers')
-          .select('caregiver_user_id')
+          .select('caregiver_user_id, status')
           .eq('device_id', deviceId)
-          .eq('owner_user_id', verifiedOwnerId)
-          .eq('status', 'active');
+          .eq('owner_user_id', verifiedOwnerId);
 
         for (const uc of unifiedCaregivers || []) {
-          if (uc?.caregiver_user_id && !trustedUserIds.includes(uc.caregiver_user_id)) {
-            trustedUserIds.push(uc.caregiver_user_id);
-            authorizedUserIds.add(uc.caregiver_user_id);
+          if (!uc?.caregiver_user_id) continue;
+          if (uc.status === 'active') {
+            if (!trustedUserIds.includes(uc.caregiver_user_id)) {
+              trustedUserIds.push(uc.caregiver_user_id);
+              authorizedUserIds.add(uc.caregiver_user_id);
+            }
+          } else {
+            revokedCaregiverIds.add(uc.caregiver_user_id);
           }
         }
       } catch {}
 
-      // Require explicit bound contact_user_id on legacy trusted_contacts
-      const { data: legacyContacts } = await supabase
-        .from('trusted_contacts')
-        .select('contact_user_id')
-        .eq('device_id', deviceId)
-        .eq('owner_user_id', verifiedOwnerId)
-        .eq('status', 'accepted');
+      if (!isCaregiverTest) {
+        const { data: contacts } = await supabase
+          .from('emergency_contacts')
+          .select('id, priority, is_enabled')
+          .eq('owner_user_id', verifiedOwnerId)
+          .eq('is_enabled', true)
+          .order('priority', { ascending: true });
 
-      for (const c of legacyContacts || []) {
-        if (c?.contact_user_id && !trustedUserIds.includes(c.contact_user_id)) {
-          trustedUserIds.push(c.contact_user_id);
-          authorizedUserIds.add(c.contact_user_id);
+        if (contacts && contacts.length > 0) {
+          const contactIds = contacts.map((c: any) => c.id);
+          const { data: linked } = await supabase
+            .from('trusted_contact_users')
+            .select('contact_user_id, contact_id')
+            .in('contact_id', contactIds)
+            .eq('status', 'active');
+
+          for (const l of linked || []) {
+            if (
+              l?.contact_user_id &&
+              !revokedCaregiverIds.has(l.contact_user_id) &&
+              !trustedUserIds.includes(l.contact_user_id)
+            ) {
+              trustedUserIds.push(l.contact_user_id);
+              authorizedUserIds.add(l.contact_user_id);
+            }
+          }
+        }
+
+        // Require explicit bound contact_user_id on legacy trusted_contacts, never overriding revoked unified caregivers
+        const { data: legacyContacts } = await supabase
+          .from('trusted_contacts')
+          .select('contact_user_id')
+          .eq('device_id', deviceId)
+          .eq('owner_user_id', verifiedOwnerId)
+          .eq('status', 'accepted');
+
+        for (const c of legacyContacts || []) {
+          if (
+            c?.contact_user_id &&
+            !revokedCaregiverIds.has(c.contact_user_id) &&
+            !trustedUserIds.includes(c.contact_user_id)
+          ) {
+            trustedUserIds.push(c.contact_user_id);
+            authorizedUserIds.add(c.contact_user_id);
+          }
         }
       }
     }
@@ -343,10 +363,14 @@ export async function handleEmergencyPushDispatch(
         t.push_token &&
         (t.push_token.startsWith('ExponentPushToken[') || t.push_token.startsWith('ExpoPushToken['))
       ) {
-        const title = isTest
+        const title = isCaregiverTest
+          ? 'TEST — WSG-01 Caregiver Alert Test'
+          : isTest
           ? 'TEST — WSG-01 Emergency Alert'
           : 'EMERGENCY: WASHROOM SAFETY ALERT';
-        const msgBody = isTest
+        const msgBody = isCaregiverTest
+          ? `Owner-initiated caregiver notification test on ${deviceName}. No emergency escalation triggered.`
+          : isTest
           ? `System test on ${deviceName}. Isolated to owner devices only.`
           : `Emergency detected on ${deviceName} (${trigger}).${locationLink ? ' Location attached.' : ''} Tap to respond.`;
 
@@ -368,6 +392,7 @@ export async function handleEmergencyPushDispatch(
             status: record.status,
             isTest,
             isTestAlert: isTest,
+            isCaregiverTest,
             locationLat: isTest ? null : record.location_lat,
             locationLng: isTest ? null : record.location_lng,
             locationShared: isTest ? false : Boolean(record.location_shared),
@@ -418,6 +443,7 @@ export async function handleEmergencyPushDispatch(
         success: true,
         dispatchedCount: expoPushMessages.length,
         caregiverEscalationSuppressed: isTest,
+        isCaregiverTest,
         result: pushResult,
       },
       200

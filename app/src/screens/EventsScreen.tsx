@@ -50,6 +50,8 @@ interface SafetyEvent {
   trigger?: string;
   status?: string;
   acknowledgedAt?: string;
+  respondingActorName?: string | null;
+  acknowledgements?: import('../types').EmergencyAcknowledgementEntry[];
   resolvedAt?: string;
 }
 
@@ -201,6 +203,8 @@ export const EventsScreen: React.FC = () => {
             trigger: triggerName,
             status: ev.status,
             acknowledgedAt: formatIso(ev.acknowledgedAt),
+            respondingActorName: ev.respondingActorName || null,
+            acknowledgements: Array.isArray(ev.acknowledgements) ? ev.acknowledgements : [],
             resolvedAt: formatIso(ev.resolvedAt),
           };
         });
@@ -411,10 +415,23 @@ export const EventsScreen: React.FC = () => {
                     </View>
                     <View style={styles.auditRow}>
                       <Text style={styles.auditLabel}>Acknowledgment:</Text>
-                      <Text style={[styles.auditValue, event.acknowledgedAt ? styles.auditSuccess : styles.auditPending]}>
-                        {event.acknowledgedAt ? `Acknowledged (${event.acknowledgedAt})` : 'Unacknowledged'}
+                      <Text style={[styles.auditValue, (event.respondingActorName || event.acknowledgedAt) ? styles.auditSuccess : styles.auditPending]}>
+                        {event.respondingActorName
+                          ? `${event.respondingActorName} (${event.status === 'responding' ? 'Responding' : 'Acknowledged'})`
+                          : event.acknowledgedAt
+                          ? `Acknowledged (${event.acknowledgedAt})`
+                          : 'Unacknowledged'}
                       </Text>
                     </View>
+                    {Array.isArray(event.acknowledgements) && event.acknowledgements.length > 0 && (
+                      <View style={{ marginTop: 4, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: '#CBD5E1', gap: 2 }}>
+                        {event.acknowledgements.map((ack: any) => (
+                          <Text key={ack.id} style={{ fontSize: 11, color: colors.textSecondary }}>
+                            • {ack.actorName || ack.actorEmail || ack.actorRole}: {ack.action} ({new Date(ack.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})
+                          </Text>
+                        ))}
+                      </View>
+                    )}
                     <View style={styles.auditRow}>
                       <Text style={styles.auditLabel}>Resolution:</Text>
                       <Text style={[styles.auditValue, event.resolvedAt ? styles.auditResolved : (event.status === 'cancelled' ? styles.auditCancelled : styles.auditActive)]}>

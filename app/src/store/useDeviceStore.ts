@@ -21,6 +21,14 @@ export interface SavedDevice {
   telemetry?: Telemetry;
   userRole?: UserDeviceRole;
   isShared?: boolean;
+  lastSeenAt?: string | null;
+  ownerUserId?: string;
+  caregiverRole?: 'viewer' | 'responder';
+  canAcknowledge?: boolean;
+  canViewTelemetry?: boolean;
+  batteryPct?: number | null;
+  monitoringStatus?: string;
+  hasActiveEmergency?: boolean;
 }
 
 interface DeviceStoreState {
@@ -31,6 +39,7 @@ interface DeviceStoreState {
   initDeviceStore: () => Promise<void>;
   loadOwnedDevices: () => Promise<void>;
   loadSharedDevices: () => Promise<void>;
+  clearAccountSessionDevices: () => void;
   transferOwnership: (deviceId: string, targetEmail: string) => Promise<{ success: boolean; error?: string }>;
   addOrUpdateDevice: (device: SavedDevice) => void;
   removeDevice: (deviceId: string) => void;
@@ -101,19 +110,25 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
 
       if (ownedErr || !ownedRows || ownedRows.length === 0) return;
 
-      const cloudOwned: SavedDevice[] = ownedRows.map((d: any) => ({
-        deviceId: d.id,
-        name: d.name || d.device_name || `WSG-${d.id.slice(0, 6)}`,
-        model: 'WSG-01 Guardian',
-        room: d.room || 'Primary Washroom',
-        isOnline: true,
-        lastSeen: d.last_seen ? new Date(d.last_seen).toLocaleTimeString() : new Date().toLocaleTimeString(),
+      const cloudOwned: SavedDevice[] = ownedRows.map((d: any) => {
+        const lastSeenTs = d.last_seen ? Date.parse(d.last_seen) : 0;
+        const verifiedCloudOnline = Boolean(lastSeenTs && (Date.now() - lastSeenTs) <= 90000);
+        return {
+          deviceId: d.id,
+          name: d.name || d.device_name || `WSG-${d.id.slice(0, 6)}`,
+          model: 'WSG-01 Guardian',
+          room: d.room || 'Primary Washroom',
+          isOnline: verifiedCloudOnline,
+          lastSeen: d.last_seen ? new Date(d.last_seen).toLocaleTimeString() : 'Never',
+          lastSeenAt: d.last_seen || null,
+          ownerUserId: d.owner_user_id || user.id,
         firmwareVersion: d.firmware_version || undefined,
         sensor: 'LD2410C',
         connectionType: 'WIFI',
         userRole: 'OWNER',
         isShared: false,
-      }));
+        };
+      });
 
       set((state) => {
         const deviceMap = new Map(state.devices.map((dev) => [dev.deviceId, dev]));
@@ -145,65 +160,163 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
 
       const userEmail = user.email.toLowerCase().trim();
 
-      // Find accepted invitations for this user
-      const { data: contactRows, error: contactErr } = await supabase
-        .from('trusted_contacts')
-        .select('device_id, owner_user_id, contact_name, status')
-        .or(`contact_user_id.eq.${user.id},contact_email.eq.${userEmail}`)
-        .eq('status', 'accepted');
+      let sharedDevices: SavedDevice[] = [];
+      let loadedViaRpc = false;
 
-      if (contactErr || !contactRows || contactRows.length === 0) {
-        return;
+      if (typeof (supabase as any).rpc === 'function') {
+        try {
+          const { data: rpcRows, error: rpcErr } = await (supabase as any).rpc('get_my_shared_devices');
+          if (!rpcErr && Array.isArray(rpcRows)) {
+            loadedViaRpc = true;
+            sharedDevices = rpcRows.map((d: any) => {
+              const rawTs = d.health_last_seen_at || d.last_seen || null;
+              const parsedTs = rawTs ? Date.parse(rawTs) : 0;
+              const verifiedOnline = Boolean(parsedTs && (Date.now() - parsedTs) <= 90000);
+              return {
+                deviceId: d.device_id || d.id,
+                name: d.device_name || `WSG-${String(d.device_id || '').slice(0, 6)}`,
+                model: 'WSG-01 Caregiver Unit',
+                room: d.room || 'Shared Washroom',
+                isOnline: verifiedOnline,
+                lastSeen: rawTs ? new Date(rawTs).toLocaleTimeString() : 'Never',
+                lastSeenAt: rawTs,
+                ownerUserId: d.owner_user_id,
+                caregiverRole: d.role === 'viewer' ? 'viewer' : 'responder',
+                canAcknowledge: d.can_acknowledge !== false,
+                canViewTelemetry: d.can_view_telemetry !== false,
+                batteryPct: typeof d.battery_pct === 'number' ? d.battery_pct : null,
+                monitoringStatus: d.monitoring_status || (verifiedOnline ? 'active' : 'offline'),
+                hasActiveEmergency: Boolean(d.has_active_emergency),
+                firmwareVersion: d.firmware_version || undefined,
+                sensor: 'LD2410C',
+                connectionType: 'WIFI',
+                userRole: 'SHARED_VIEWER',
+                isShared: true,
+              } as SavedDevice;
+            });
+          }
+        } catch {}
       }
 
-      const deviceIds = contactRows.map((r: any) => r.device_id).filter(Boolean);
-      if (deviceIds.length === 0) return;
+      if (!loadedViaRpc) {
+        const { data: cgRows } = await supabase
+          .from('device_caregivers')
+          .select('device_id, owner_user_id, role, can_acknowledge, can_view_telemetry, status')
+          .eq('caregiver_user_id', user.id)
+          .eq('status', 'active');
 
-      // Query devices table for these deviceIds
-      const { data: deviceRows, error: devErr } = await supabase
-        .from('devices')
-        .select('*')
-        .in('id', deviceIds);
+        const { data: contactRows, error: contactErr } = await supabase
+          .from('trusted_contacts')
+          .select('device_id, owner_user_id, contact_name, status')
+          .eq('contact_user_id', user.id)
+          .eq('status', 'accepted');
 
-      if (devErr || !deviceRows) return;
+        const roleByDevice = new Map<string, { role: 'viewer' | 'responder'; canAcknowledge: boolean; canViewTelemetry: boolean; ownerUserId?: string }>();
+        const idSet = new Set<string>();
 
-      const sharedDevices: SavedDevice[] = deviceRows.map((d: any) => ({
-        deviceId: d.id,
-        name: d.name || d.device_name || `WSG-${d.id.slice(0, 6)}`,
-        model: 'WSG-01 Caregiver Unit',
-        room: 'Shared Washroom',
-        isOnline: true,
-        lastSeen: d.last_seen ? new Date(d.last_seen).toLocaleTimeString() : new Date().toLocaleTimeString(),
-        firmwareVersion: d.firmware_version || undefined,
-        sensor: 'LD2410C',
-        connectionType: 'WIFI',
-        userRole: 'SHARED_VIEWER',
-        isShared: true,
-      }));
+        for (const r of cgRows || []) {
+          if (r?.device_id) {
+            idSet.add(r.device_id);
+            roleByDevice.set(r.device_id, {
+              role: r.role === 'viewer' ? 'viewer' : 'responder',
+              canAcknowledge: r.can_acknowledge !== false,
+              canViewTelemetry: r.can_view_telemetry !== false,
+              ownerUserId: r.owner_user_id,
+            });
+          }
+        }
+        if (!contactErr && Array.isArray(contactRows)) {
+          for (const r of contactRows) {
+            if (r?.device_id && !idSet.has(r.device_id)) {
+              idSet.add(r.device_id);
+              roleByDevice.set(r.device_id, {
+                role: 'responder',
+                canAcknowledge: true,
+                canViewTelemetry: true,
+                ownerUserId: r.owner_user_id,
+              });
+            }
+          }
+        }
+
+        const deviceIds = Array.from(idSet);
+        if (deviceIds.length > 0) {
+          const { data: deviceRows, error: devErr } = await supabase
+            .from('devices')
+            .select('*')
+            .in('id', deviceIds);
+
+          if (!devErr && Array.isArray(deviceRows)) {
+            sharedDevices = deviceRows.map((d: any) => {
+              const lastSeenTs = d.last_seen ? Date.parse(d.last_seen) : 0;
+              const verifiedCloudOnline = Boolean(lastSeenTs && (Date.now() - lastSeenTs) <= 90000);
+              const meta = roleByDevice.get(d.id);
+              return {
+                deviceId: d.id,
+                name: d.name || d.device_name || `WSG-${d.id.slice(0, 6)}`,
+                model: 'WSG-01 Caregiver Unit',
+                room: d.room || 'Shared Washroom',
+                isOnline: verifiedCloudOnline,
+                lastSeen: d.last_seen ? new Date(d.last_seen).toLocaleTimeString() : 'Never',
+                lastSeenAt: d.last_seen || null,
+                ownerUserId: d.owner_user_id || meta?.ownerUserId,
+                caregiverRole: meta?.role || 'responder',
+                canAcknowledge: meta?.canAcknowledge ?? true,
+                canViewTelemetry: meta?.canViewTelemetry ?? true,
+                monitoringStatus: verifiedCloudOnline ? 'active' : 'offline',
+                firmwareVersion: d.firmware_version || undefined,
+                sensor: 'LD2410C',
+                connectionType: 'WIFI',
+                userRole: 'SHARED_VIEWER',
+                isShared: true,
+              };
+            });
+          }
+        }
+      }
 
       set((state) => {
-        const deviceMap = new Map(state.devices.map((dev) => [dev.deviceId, dev]));
+        const deviceMap = new Map<string, SavedDevice>();
+        // Keep owned / local non-shared devices intact; prune any revoked shared entries
+        state.devices.forEach((dev) => {
+          if (!dev.isShared || dev.userRole === 'OWNER') {
+            deviceMap.set(dev.deviceId, dev);
+          }
+        });
         sharedDevices.forEach((shared) => {
           const existing = deviceMap.get(shared.deviceId);
-          if (existing) {
-            if (existing.userRole !== 'OWNER') {
-              deviceMap.set(shared.deviceId, { ...existing, ...shared });
-            }
-          } else {
-            deviceMap.set(shared.deviceId, shared);
+          if (!existing || existing.userRole !== 'OWNER') {
+            deviceMap.set(shared.deviceId, { ...(existing || {}), ...shared });
           }
         });
 
         const merged = Array.from(deviceMap.values());
         persistDevices(merged);
+        const stillExists = state.activeDeviceId && merged.some((d) => d.deviceId === state.activeDeviceId);
         return {
           devices: merged,
-          activeDeviceId: state.activeDeviceId || merged[0]?.deviceId || null,
+          activeDeviceId: stillExists ? state.activeDeviceId : (merged[0]?.deviceId || null),
         };
       });
     } catch (e) {
       console.warn('[useDeviceStore] loadSharedDevices error:', e);
     }
+  },
+
+  clearAccountSessionDevices: () => {
+    set((state) => {
+      const preservedLocalBle = state.devices.filter(
+        (d) => !d.isShared && d.connectionType === 'BLE' && d.userRole !== 'SHARED_VIEWER'
+      );
+      persistDevices(preservedLocalBle);
+      const activePreserved = preservedLocalBle.some((d) => d.deviceId === state.activeDeviceId)
+        ? state.activeDeviceId
+        : (preservedLocalBle[0]?.deviceId || null);
+      return {
+        devices: preservedLocalBle,
+        activeDeviceId: activePreserved,
+      };
+    });
   },
 
   transferOwnership: async (deviceId: string, targetEmail: string) => {

@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(47);
+SELECT plan(55);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -420,6 +420,68 @@ SELECT is(
   ) ->> 'device_id'),
   'WSG-PGTAP-2C',
   'accept_caregiver_invitation_v2_atomic consumes token and grants device_caregivers access atomically'
+);
+
+-- 9. Phase 3B Family Safety Network, Shared Devices, Synchronized Ack & Token Deactivation (Assertions 48-55)
+SELECT has_table('public', 'emergency_acknowledgements', 'Phase 3B emergency_acknowledgements table exists');
+
+SELECT throws_ok(
+  $$ INSERT INTO public.device_caregivers (device_id, owner_user_id, caregiver_user_id, caregiver_email, status)
+     VALUES ('WSG-PGTAP-2C', '11111111-1111-4111-8111-111111111111'::uuid, '11111111-1111-4111-8111-111111111111'::uuid, 'ownera@wsg.test', 'active') $$,
+  '23514', NULL, 'DB constraint device_caregivers_not_self_check blocks adding owner as own caregiver'
+);
+
+INSERT INTO public.emergency_events (id, owner_user_id, device_id, external_event_id, event_type, severity, status, source, is_test)
+VALUES ('99999999-3333-4333-8333-333333333333'::uuid, '11111111-1111-4111-8111-111111111111'::uuid, 'WSG-PGTAP-2C', 'EXT-3B-REAL-1', 'emergency', 'critical', 'active', 'fall_or_immobility', false);
+
+INSERT INTO public.notification_devices (user_id, platform, push_token, device_name, is_active)
+VALUES
+  ('66666666-6666-4666-8666-666666666666'::uuid, 'android', 'ExponentPushToken[PGTAP_CG_PHONE_1]', 'Caregiver Phone', true),
+  ('11111111-1111-4111-8111-111111111111'::uuid, 'android', 'ExponentPushToken[PGTAP_OWNER_PHONE_1]', 'Owner Phone', true)
+ON CONFLICT (user_id, push_token) DO NOTHING;
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.get_my_shared_devices() WHERE device_id = 'WSG-PGTAP-2C'),
+  1,
+  'Accepted caregiver sees shared device WSG-PGTAP-2C via get_my_shared_devices without Bluetooth pairing'
+);
+
+SELECT throws_ok(
+  $$ SELECT * FROM public.get_device_family_overview('WSG-PGTAP-2C') $$,
+  'P0001', NULL, 'Caregiver cannot invoke owner-only get_device_family_overview'
+);
+
+SELECT is(
+  (public.acknowledge_emergency_synchronized(
+    '99999999-3333-4333-8333-333333333333'::uuid,
+    'responding',
+    'Unrelated Responder'
+  ) ->> 'physical_alarm_silenced')::boolean,
+  false,
+  'Caregiver synchronized acknowledgement marks responding without silencing physical alarm'
+);
+
+SELECT throws_ok(
+  $$ SELECT public.acknowledge_emergency_synchronized('99999999-3333-4333-8333-333333333333'::uuid, 'resolved', 'Unrelated Responder') $$,
+  'P0001', NULL, 'Caregiver cannot resolve or cancel emergency via acknowledge_emergency_synchronized'
+);
+
+SELECT is(
+  (public.deactivate_user_push_token('ExponentPushToken[PGTAP_CG_PHONE_1]') ->> 'deactivated_notification_devices')::int,
+  1,
+  'deactivate_user_push_token deactivates calling user token only'
+);
+
+RESET ROLE;
+
+SELECT is(
+  (SELECT is_active FROM public.notification_devices WHERE push_token = 'ExponentPushToken[PGTAP_OWNER_PHONE_1]' LIMIT 1),
+  true,
+  'Logging out caregiver phone leaves owner phone push token active'
 );
 
 SELECT * FROM finish();

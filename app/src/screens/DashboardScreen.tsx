@@ -938,46 +938,100 @@ export const DashboardScreen: React.FC = () => {
                 <Check size={18} color={colors.primary} />
               </View>
             ) : (
-              devices.map((dev) => {
-                const isSelected =
-                  dev.deviceId === activeDeviceId ||
-                  (!activeDeviceId && dev.deviceId === currentDeviceId);
-                const isDevShared = dev.userRole === 'SHARED_VIEWER' || dev.isShared;
-                return (
-                  <TouchableOpacity
-                    key={dev.deviceId}
-                    style={[styles.deviceOptionRow, isSelected && styles.deviceOptionSelected]}
-                    onPress={() => {
-                      setActiveDeviceId(dev.deviceId);
-                      setShowDeviceDropdown(false);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Select device ${dev.name || dev.deviceId}`}
-                  >
-                    <View style={{ flex: 1 }}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        <Text
-                          style={[
-                            styles.deviceOptionName,
-                            isSelected && { color: colors.primaryDark, fontWeight: '700' },
-                          ]}
-                        >
-                          {dev.name || dev.deviceId}
-                        </Text>
-                        {isDevShared && (
-                          <View style={styles.dropdownSharedPill}>
-                            <Text style={styles.dropdownSharedPillText}>Caregiver</Text>
+              <>
+                {devices.some((d) => !(d.userRole === 'SHARED_VIEWER' || d.isShared)) && (
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.6, marginTop: 4, marginBottom: 4 }}>
+                    My Devices
+                  </Text>
+                )}
+                {devices
+                  .filter((d) => !(d.userRole === 'SHARED_VIEWER' || d.isShared))
+                  .map((dev) => {
+                    const isSelected =
+                      dev.deviceId === activeDeviceId ||
+                      (!activeDeviceId && dev.deviceId === currentDeviceId);
+                    return (
+                      <TouchableOpacity
+                        key={dev.deviceId}
+                        style={[styles.deviceOptionRow, isSelected && styles.deviceOptionSelected]}
+                        onPress={() => {
+                          setActiveDeviceId(dev.deviceId);
+                          setShowDeviceDropdown(false);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Select owned device ${dev.name || dev.deviceId}`}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Text
+                              style={[
+                                styles.deviceOptionName,
+                                isSelected && { color: colors.primaryDark, fontWeight: '700' },
+                              ]}
+                            >
+                              {dev.name || dev.deviceId}
+                            </Text>
+                            <View style={[styles.dropdownSharedPill, { backgroundColor: '#DCFCE7' }]}>
+                              <Text style={[styles.dropdownSharedPillText, { color: '#166534' }]}>Owner</Text>
+                            </View>
                           </View>
-                        )}
-                      </View>
-                      <Text style={styles.deviceOptionRoom}>
-                        {dev.room || 'Washroom'} • {dev.deviceId}
-                      </Text>
-                    </View>
-                    {isSelected && <Check size={18} color={colors.primaryDark} />}
-                  </TouchableOpacity>
-                );
-              })
+                          <Text style={styles.deviceOptionRoom}>
+                            {dev.room || 'Washroom'} • {dev.isOnline ? 'Online' : 'Offline / Stale'} • Last: {dev.lastSeen || 'Never'}
+                          </Text>
+                        </View>
+                        {isSelected && <Check size={18} color={colors.primaryDark} />}
+                      </TouchableOpacity>
+                    );
+                  })}
+
+                {devices.some((d) => d.userRole === 'SHARED_VIEWER' || d.isShared) && (
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: colors.textMuted, textTransform: 'uppercase', letterSpacing: 0.6, marginTop: 10, marginBottom: 4 }}>
+                    Shared Devices (Caregiver)
+                  </Text>
+                )}
+                {devices
+                  .filter((d) => d.userRole === 'SHARED_VIEWER' || d.isShared)
+                  .map((dev) => {
+                    const isSelected =
+                      dev.deviceId === activeDeviceId ||
+                      (!activeDeviceId && dev.deviceId === currentDeviceId);
+                    return (
+                      <TouchableOpacity
+                        key={dev.deviceId}
+                        style={[styles.deviceOptionRow, isSelected && styles.deviceOptionSelected]}
+                        onPress={() => {
+                          setActiveDeviceId(dev.deviceId);
+                          setShowDeviceDropdown(false);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Select shared device ${dev.name || dev.deviceId}`}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Text
+                              style={[
+                                styles.deviceOptionName,
+                                isSelected && { color: colors.primaryDark, fontWeight: '700' },
+                              ]}
+                            >
+                              {dev.name || dev.deviceId}
+                            </Text>
+                            <View style={styles.dropdownSharedPill}>
+                              <Text style={styles.dropdownSharedPillText}>
+                                {dev.caregiverRole === 'viewer' ? 'Viewer' : 'Responder'}
+                              </Text>
+                            </View>
+                          </View>
+                          <Text style={styles.deviceOptionRoom}>
+                            {dev.room || 'Shared Washroom'} • {dev.isOnline ? 'Online (Cloud)' : 'Offline / Stale'}
+                            {typeof dev.batteryPct === 'number' ? ` • ${dev.batteryPct}% Batt` : ''}
+                          </Text>
+                        </View>
+                        {isSelected && <Check size={18} color={colors.primaryDark} />}
+                      </TouchableOpacity>
+                    );
+                  })}
+              </>
             )}
           </View>
         </TouchableOpacity>

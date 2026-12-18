@@ -14,6 +14,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTrustedContactStore } from '../store/useTrustedContactStore';
 import { useDeviceStore } from '../store/useDeviceStore';
 import { CaregiverInvitationService } from '../services/CaregiverInvitationService';
+import { EmergencyPushService, PushReadinessSummary } from '../services/EmergencyPushService';
 import { EmailDeliveryStatus } from '../types';
 import { colors, spacing, borderRadius, typography } from '../utils/theme';
 import {
@@ -40,16 +41,25 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
   isReadOnlyViewer = false,
 }) => {
   const insets = useSafeAreaInsets();
-  const { getActiveDevice } = useDeviceStore();
+  const { devices, activeDeviceId, getActiveDevice } = useDeviceStore();
+  const ownedDevices = devices.filter((d) => !(d.userRole === 'SHARED_VIEWER' || d.isShared));
   const activeDevice = getActiveDevice();
-  const deviceId = activeDevice?.deviceId || 'WSG-000001';
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(
+    (!activeDevice?.isShared && activeDevice?.deviceId) || ownedDevices[0]?.deviceId || activeDeviceId || 'WSG-000001'
+  );
+  const deviceId = selectedDeviceId;
 
   const {
     trustedContacts,
     deviceInvitations,
+    familyMembers,
     isLoading,
+    error: storeError,
     loadContactsForDevice,
     loadDeviceInvitations,
+    loadFamilyMembers,
+    sendCaregiverTestAlert,
+    removeCaregiverMember,
     inviteContact,
     resendEmailInvitation,
     revokeEmailInvitation,
@@ -59,17 +69,24 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [emailInput, setEmailInput] = useState('');
   const [nameInput, setNameInput] = useState('');
+  const [relationshipInput, setRelationshipInput] = useState('Family / Caregiver');
+  const [roleInput, setRoleInput] = useState<'responder' | 'viewer'>('responder');
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [resendingId, setResendingId] = useState<string | null>(null);
+  const [sendingTestAlert, setSendingTestAlert] = useState(false);
   const [codeInput, setCodeInput] = useState('');
   const [acceptingCode, setAcceptingCode] = useState(false);
+  const [pushReadiness, setPushReadiness] = useState<PushReadinessSummary | null>(null);
+  const [testingReadiness, setTestingReadiness] = useState(false);
 
   useEffect(() => {
     loadContactsForDevice(deviceId);
     if (!isReadOnlyViewer) {
       loadDeviceInvitations(deviceId);
+      loadFamilyMembers(deviceId);
     }
+    EmergencyPushService.getPushReadinessSummary().then(setPushReadiness).catch(() => {});
   }, [deviceId, isReadOnlyViewer]);
 
   const formatDeliveryLabel = (status: EmailDeliveryStatus): { label: string; color: string; bg: string } => {
@@ -77,7 +94,7 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
       case 'delivered':
         return { label: 'Email Delivered', color: '#059669', bg: '#ECFDF5' };
       case 'provider_accepted':
-        return { label: 'Sent by Provider', color: '#0284C7', bg: '#F0F9FF' };
+        return { label: 'Accepted by Mail Provider', color: '#0284C7', bg: '#F0F9FF' };
       case 'delayed':
         return { label: 'Email Delayed', color: '#D97706', bg: '#FFFBEB' };
       case 'bounced':
@@ -87,7 +104,7 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
       case 'expired':
         return { label: 'Email Expired', color: '#64748B', bg: '#F1F5F9' };
       default:
-        return { label: 'Email Queued', color: '#475569', bg: '#F1F5F9' };
+        return { label: 'Queued (Pending Domain)', color: '#B45309', bg: '#FEF3C7' };
     }
   };
 
@@ -125,17 +142,56 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
     setSubmitting(true);
     setActionError(null);
 
-    const res = await inviteContact(deviceId, emailInput, nameInput);
+    const targetEmail = emailInput.trim();
+    const res = await inviteContact(deviceId, targetEmail, nameInput, {
+      relationship: relationshipInput,
+      role: roleInput,
+    });
     setSubmitting(false);
 
     if (res.success) {
       setEmailInput('');
       setNameInput('');
+      setRelationshipInput('Family / Caregiver');
+      setRoleInput('responder');
       setShowInviteModal(false);
-      Alert.alert('Invitation Sent', `An emergency alert invitation has been sent to ${emailInput}.`);
+      const isQueued = !res.emailDeliveryStatus || res.emailDeliveryStatus === 'queued' || res.simulated;
+      Alert.alert(
+        isQueued ? 'Invitation Queued' : 'Invitation Dispatched',
+        isQueued
+          ? `Invitation created for ${targetEmail}. Email dispatch is queued (simulated/pending verified domain) — delivery is tracked separately below.`
+          : `An invitation email has been accepted for delivery to ${targetEmail}.`
+      );
     } else {
-      setActionError(res.error || 'Failed to send invite.');
+      setActionError(res.error || 'Failed to queue invitation.');
     }
+  };
+
+  const handleSendOwnerCaregiverTest = async () => {
+    setSendingTestAlert(true);
+    const res = await sendCaregiverTestAlert(deviceId);
+    setSendingTestAlert(false);
+    Alert.alert(
+      res.success ? 'Caregiver Test Alert Sent' : 'Test Alert Not Dispatched',
+      res.message || res.error || 'Done.'
+    );
+  };
+
+  const handleRunReadinessCheck = async () => {
+    setTestingReadiness(true);
+    await EmergencyPushService.registerForPushNotifications(deviceId);
+    const summary = await EmergencyPushService.getPushReadinessSummary();
+    setPushReadiness(summary);
+    const testRes = await EmergencyPushService.triggerCaregiverReadinessTestNotification(
+      activeDevice?.name || deviceId
+    );
+    setTestingReadiness(false);
+    Alert.alert(
+      testRes.success ? 'Notification Readiness Verified' : 'Notification Setup Needed',
+      testRes.success
+        ? 'This phone is ready to receive caregiver emergency alerts.'
+        : testRes.error || 'Enable notifications in phone settings.'
+    );
   };
 
   const handleConfirmRemove = (id: string, email: string) => {
@@ -164,9 +220,9 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
             <Users size={22} color="#2563EB" />
           </View>
           <View>
-            <Text style={styles.headerTitle}>Trusted Caregivers</Text>
+            <Text style={styles.headerTitle}>Family Safety Network</Text>
             <Text style={styles.headerSubtitle}>
-              {activeDevice?.name || 'WSG-01'} • {deviceId}
+              {(ownedDevices.find((d) => d.deviceId === deviceId) || activeDevice)?.name || 'WSG-01'} • {deviceId}
             </Text>
           </View>
         </View>
@@ -202,16 +258,71 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
           </Text>
         </View>
 
-        {/* Action Button: Invite Caregiver */}
+        {/* Device Selector for Owners with Multiple WSG-01 Units */}
+        {!isReadOnlyViewer && ownedDevices.length > 0 && (
+          <View style={{ marginBottom: spacing.md }}>
+            <Text style={[styles.sectionTitle, { marginBottom: 6 }]}>Select Owned Device</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+              {ownedDevices.map((dev) => {
+                const selected = dev.deviceId === deviceId;
+                return (
+                  <TouchableOpacity
+                    key={dev.deviceId}
+                    onPress={() => setSelectedDeviceId(dev.deviceId)}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: selected ? '#2563EB' : '#CBD5E1',
+                      backgroundColor: selected ? '#EFF6FF' : '#FFFFFF',
+                    }}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: selected ? '#1D4ED8' : '#0F172A' }}>
+                      {dev.name}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#64748B' }}>{dev.room}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+
+        {/* Store / Offline Error Banner */}
+        {Boolean(storeError) && (
+          <View style={{ backgroundColor: '#FEF2F2', borderColor: '#FECACA', borderWidth: 1, borderRadius: 10, padding: 10, marginBottom: spacing.md }}>
+            <Text style={{ fontSize: 12, color: '#B91C1C', fontWeight: '600' }}>
+              Sync notice: {storeError}
+            </Text>
+          </View>
+        )}
+
+        {/* Action Buttons: Invite Family Member + Owner Caregiver Test Alert */}
         {!isReadOnlyViewer && (
-          <TouchableOpacity
-            style={styles.inviteButton}
-            onPress={() => setShowInviteModal(true)}
-            activeOpacity={0.85}
-          >
-            <UserPlus size={18} color="#FFFFFF" />
-            <Text style={styles.inviteButtonText}>Invite Caregiver or Family Member</Text>
-          </TouchableOpacity>
+          <View style={{ gap: 8, marginBottom: spacing.lg }}>
+            <TouchableOpacity
+              style={[styles.inviteButton, { marginBottom: 0 }]}
+              onPress={() => setShowInviteModal(true)}
+              activeOpacity={0.85}
+            >
+              <UserPlus size={18} color="#FFFFFF" />
+              <Text style={styles.inviteButtonText}>Add Family Member</Text>
+            </TouchableOpacity>
+            {familyMembers.length > 0 && (
+              <TouchableOpacity
+                style={[styles.inviteButton, { backgroundColor: '#0F766E', marginBottom: 0 }]}
+                onPress={handleSendOwnerCaregiverTest}
+                disabled={sendingTestAlert}
+                activeOpacity={0.85}
+              >
+                <Send size={16} color="#FFFFFF" />
+                <Text style={styles.inviteButtonText}>
+                  {sendingTestAlert ? 'Dispatching Caregiver Test...' : 'Send Test Alert to Caregivers'}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
         )}
 
         {/* Owner Delivery Monitoring & Resend Section */}
@@ -266,7 +377,20 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
                       {inv.invitationStatus === 'pending' && (
                         <TouchableOpacity
                           style={styles.removeBtn}
-                          onPress={() => revokeEmailInvitation(deviceId, inv.invitationId)}
+                          onPress={() => {
+                            Alert.alert(
+                              'Revoke Invitation?',
+                              `Cancel pending caregiver invitation for ${inv.inviteeEmail}?`,
+                              [
+                                { text: 'Keep', style: 'cancel' },
+                                {
+                                  text: 'Revoke',
+                                  style: 'destructive',
+                                  onPress: () => revokeEmailInvitation(deviceId, inv.invitationId),
+                                },
+                              ]
+                            );
+                          }}
                         >
                           <Trash2 size={14} color="#EF4444" />
                           <Text style={styles.removeBtnText}>Revoke</Text>
@@ -302,17 +426,80 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
           </View>
         </View>
 
-        {/* Contact List Section */}
+        {/* Contact List Section -> Active Caregivers */}
         <View style={styles.sectionHeaderRow}>
           <Text style={styles.sectionTitle}>
-            Connected Caregivers ({trustedContacts.length})
+            Active Caregivers ({familyMembers.length > 0 ? familyMembers.length : trustedContacts.length})
           </Text>
         </View>
 
         {isLoading ? (
           <View style={styles.loadingBox}>
             <ActivityIndicator size="small" color="#2563EB" />
-            <Text style={styles.loadingText}>Loading trusted contacts...</Text>
+            <Text style={styles.loadingText}>Loading family safety network...</Text>
+          </View>
+        ) : familyMembers.length > 0 ? (
+          <View style={styles.contactList}>
+            {familyMembers.map((member) => (
+              <View key={member.caregiverId || member.caregiverUserId} style={styles.contactCard}>
+                <View style={styles.contactHeader}>
+                  <View style={styles.avatar}>
+                    <User size={18} color="#2563EB" />
+                  </View>
+                  <View style={styles.contactInfo}>
+                    <Text style={styles.contactName}>
+                      {member.displayName || 'Family Caregiver'}
+                    </Text>
+                    <Text style={styles.contactEmail}>
+                      {member.relationship} • {member.caregiverEmail}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
+                      {member.role === 'viewer' ? 'Viewer (Health Read-Only)' : 'Responder (Alerts + Emergency Ack)'}
+                      {' • '}
+                      {member.hasActivePushToken
+                        ? `Push Ready (${member.activePushDevicesCount} phone${member.activePushDevicesCount === 1 ? '' : 's'})`
+                        : 'Notification Not Registered'}
+                    </Text>
+                  </View>
+                  <View style={member.hasActivePushToken ? styles.badgeAccepted : styles.badgePending}>
+                    {member.hasActivePushToken ? (
+                      <CheckCircle2 size={12} color="#059669" />
+                    ) : (
+                      <Clock size={12} color="#D97706" />
+                    )}
+                    <Text style={member.hasActivePushToken ? styles.badgeAcceptedText : styles.badgePendingText}>
+                      {member.hasActivePushToken ? 'Ready' : 'Pending'}
+                    </Text>
+                  </View>
+                </View>
+
+                {!isReadOnlyViewer && (
+                  <View style={styles.cardActions}>
+                    <TouchableOpacity
+                      style={styles.removeBtn}
+                      onPress={() => {
+                        Alert.alert(
+                          'Remove Family Caregiver?',
+                          `Immediately revoke shared access and push notifications for ${member.displayName || member.caregiverEmail}?`,
+                          [
+                            { text: 'Cancel', style: 'cancel' },
+                            {
+                              text: 'Remove Caregiver',
+                              style: 'destructive',
+                              onPress: () => removeCaregiverMember(member.deviceId, member.caregiverUserId),
+                            },
+                          ]
+                        );
+                      }}
+                      activeOpacity={0.7}
+                    >
+                      <Trash2 size={14} color="#EF4444" />
+                      <Text style={styles.removeBtnText}>Remove Caregiver</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+            ))}
           </View>
         ) : trustedContacts.length === 0 ? (
           <View style={styles.emptyCard}>
@@ -368,6 +555,25 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
             ))}
           </View>
         )}
+
+        {/* This Phone's Notification Readiness Card */}
+        <View style={[styles.contactCard, { marginTop: spacing.lg, backgroundColor: '#F8FAFC' }]}>
+          <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A', marginBottom: 4 }}>
+            This Phone Notification Readiness
+          </Text>
+          <Text style={{ fontSize: 12, color: '#475569', marginBottom: 10 }}>
+            Permission: {pushReadiness?.permissionStatus === 'granted' ? 'Granted' : 'Not Enabled'} • Push Token: {pushReadiness?.hasExpoToken ? 'Registered' : 'Not Registered Yet'}
+          </Text>
+          <TouchableOpacity
+            style={[styles.modalSendBtn, { alignSelf: 'flex-start' }]}
+            onPress={handleRunReadinessCheck}
+            disabled={testingReadiness}
+          >
+            <Text style={styles.modalSendText}>
+              {testingReadiness ? 'Testing...' : 'Verify & Test Phone Alerts'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </ScrollView>
 
       {/* Invite Caregiver Modal */}
@@ -397,17 +603,76 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
             {actionError && <Text style={styles.errorText}>{actionError}</Text>}
 
             <View style={styles.inputGroup}>
-              <Text style={styles.inputLabel}>Caregiver Name (Optional)</Text>
+              <Text style={styles.inputLabel}>Caregiver Name</Text>
               <View style={styles.inputRow}>
                 <User size={18} color="#94A3B8" />
                 <TextInput
                   style={styles.textInput}
-                  placeholder="e.g. Dr. Sarah / Mom / John"
+                  placeholder="e.g. Sarah / Dad / Dr. Priya"
                   placeholderTextColor="#94A3B8"
                   value={nameInput}
                   onChangeText={setNameInput}
                   autoCapitalize="words"
                 />
+              </View>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Relationship</Text>
+              <View style={styles.inputRow}>
+                <Users size={18} color="#94A3B8" />
+                <TextInput
+                  style={styles.textInput}
+                  placeholder="e.g. Daughter, Spouse, Caregiver"
+                  placeholderTextColor="#94A3B8"
+                  value={relationshipInput}
+                  onChangeText={setRelationshipInput}
+                  autoCapitalize="words"
+                />
+              </View>
+            </View>
+
+            <View style={styles.inputGroup}>
+              <Text style={styles.inputLabel}>Permission Role</Text>
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    paddingVertical: 10,
+                    paddingHorizontal: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: roleInput === 'responder' ? '#2563EB' : '#CBD5E1',
+                    backgroundColor: roleInput === 'responder' ? '#EFF6FF' : '#F8FAFC',
+                  }}
+                  onPress={() => setRoleInput('responder')}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: roleInput === 'responder' ? '#1D4ED8' : '#334155' }}>
+                    Responder
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
+                    Alerts + Ack (no Wi-Fi/settings)
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    paddingVertical: 10,
+                    paddingHorizontal: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: roleInput === 'viewer' ? '#2563EB' : '#CBD5E1',
+                    backgroundColor: roleInput === 'viewer' ? '#EFF6FF' : '#F8FAFC',
+                  }}
+                  onPress={() => setRoleInput('viewer')}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: roleInput === 'viewer' ? '#1D4ED8' : '#334155' }}>
+                    Viewer
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
+                    View health & alerts only
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
 

@@ -425,10 +425,31 @@ export const EmergencyScreen: React.FC = () => {
             </View>
           )}
 
+          {/* Synchronized Responder Banner */}
+          {(activeEmergency.respondingActorName || activeEmergency.status === 'responding' || isAcknowledged) && (
+            <View style={{
+              backgroundColor: '#064E3B',
+              borderWidth: 1,
+              borderColor: '#10B981',
+              borderRadius: 12,
+              padding: 12,
+              marginBottom: spacing.md,
+            }}>
+              <Text style={{ color: '#A7F3D0', fontSize: 13, fontWeight: '800', textAlign: 'center' }}>
+                {activeEmergency.respondingActorName
+                  ? `${activeEmergency.respondingActorName} acknowledged • Responding`
+                  : 'Caregiver acknowledged • Responding'}
+              </Text>
+              <Text style={{ color: '#D1FAE5', fontSize: 11, textAlign: 'center', marginTop: 3 }}>
+                Physical WSG-01 alarm remains active until safety is verified by an authorized owner action.
+              </Text>
+            </View>
+          )}
+
           {/* Action Buttons: Different for Owner vs Trusted Contact Viewer */}
           <View style={styles.actionsList}>
             {isTrustedContactViewer ? (
-              // TRUSTED CONTACT ACTIONS
+              // TRUSTED CONTACT / CAREGIVER ACTIONS (never cancel or silence physical device alarm)
               <>
                 <TouchableOpacity
                   style={[styles.checkingBtn, isAcknowledged && styles.checkingBtnAcknowledged]}
@@ -437,7 +458,7 @@ export const EmergencyScreen: React.FC = () => {
                 >
                   <Check size={24} color={isAcknowledged ? '#065F46' : '#1E293B'} />
                   <Text style={isAcknowledged ? styles.checkingBtnTextAcknowledged : styles.checkingBtnText}>
-                    {isAcknowledged ? 'ACKNOWLEDGED BY YOU' : 'ACKNOWLEDGE ALERT'}
+                    {isAcknowledged ? 'RESPONDING (ACKNOWLEDGED)' : "I'M RESPONDING (ACKNOWLEDGE)"}
                   </Text>
                 </TouchableOpacity>
 

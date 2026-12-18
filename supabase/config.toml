@@ -49,3 +49,6 @@ verify_jwt = false
 
 [functions.resend-webhook]
 verify_jwt = false
+
+[functions.send-caregiver-test-alert]
+verify_jwt = true

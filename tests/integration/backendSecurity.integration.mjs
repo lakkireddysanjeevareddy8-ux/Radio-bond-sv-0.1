@@ -250,6 +250,29 @@ async function run() {
     });
     assert.equal(rRevoke.status, 200, 'Owner A can revoke invitation atomically');
 
+    // Phase 3B HTTP & RPC Checks: unauthorized caregiver test alert rejected 403; active owner gets structured 400/200; overview RPC owner-only
+    const cgTestUrl = `${SUPABASE_URL}/functions/v1/send-caregiver-test-alert`;
+    const rUnauthCgTest = await fetch(cgTestUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerB.jwt}` },
+      body: JSON.stringify({ deviceId: testDeviceId }),
+    });
+    assert.equal(rUnauthCgTest.status, 403, 'Owner B cannot send caregiver test alert on Owner A device');
+
+    const rNoCgTest = await fetch(cgTestUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerA.jwt}` },
+      body: JSON.stringify({ deviceId: testDeviceId }),
+    });
+    assert.equal(rNoCgTest.status, 400, 'Owner receives NO_ACTIVE_CAREGIVERS when zero active caregivers exist');
+
+    const { error: unauthFamErr } = await ownerB.client.rpc('get_device_family_overview', { p_device_id: testDeviceId });
+    assert.ok(unauthFamErr, 'Non-owner cannot execute get_device_family_overview');
+
+    const { data: emptyShared, error: emptySharedErr } = await pendingCg.client.rpc('get_my_shared_devices');
+    assert.ifError(emptySharedErr);
+    assert.equal(emptyShared.length, 0, 'Pending unaccepted caregiver has zero shared devices');
+
     console.log('[PASS] Real Supabase database & Edge Function security suite succeeded.');
   } finally {
     await admin.from('devices').delete().in('id', [testDeviceId, unclaimedDeviceId]);

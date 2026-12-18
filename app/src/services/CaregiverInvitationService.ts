@@ -270,4 +270,137 @@ export const CaregiverInvitationService = {
     }
     return { accepted: false, error: res.error };
   },
+
+  async getDeviceFamilyOverview(deviceId: string): Promise<{
+    members: import('../types').DeviceCaregiverMember[];
+    error?: string;
+  }> {
+    try {
+      const cleanDeviceId = deviceId.trim();
+      if (!cleanDeviceId) {
+        return { members: [], error: 'Missing device ID.' };
+      }
+
+      if (typeof (supabase as any).rpc === 'function') {
+        const { data, error } = await (supabase as any).rpc('get_device_family_overview', {
+          p_device_id: cleanDeviceId,
+        });
+
+        if (!error && Array.isArray(data)) {
+          return {
+            members: data.map((row: any) => ({
+              caregiverId: String(row.caregiver_id || row.id || ''),
+              deviceId: String(row.device_id || cleanDeviceId),
+              caregiverUserId: String(row.caregiver_user_id || ''),
+              caregiverEmail: String(row.caregiver_email || ''),
+              displayName: row.display_name || null,
+              relationship: String(row.relationship || 'Family / Caregiver'),
+              role: row.role === 'viewer' ? 'viewer' : 'responder',
+              canViewTelemetry: row.can_view_telemetry !== false,
+              canAcknowledge: row.can_acknowledge !== false,
+              status: row.status === 'revoked' ? 'revoked' : 'active',
+              hasActivePushToken: Boolean(row.has_active_push_token),
+              activePushDevicesCount: Number(row.active_push_devices_count || 0),
+              pushPlatforms: Array.isArray(row.push_platforms) ? row.push_platforms : [],
+              lastPushSeenAt: row.last_push_seen_at || null,
+              createdAt: String(row.created_at || new Date().toISOString()),
+            })),
+          };
+        }
+
+        if (error && !/Unknown RPC|does not exist/i.test(String(error.message || ''))) {
+          return { members: [], error: error.message || 'Unable to load family members.' };
+        }
+      }
+
+      const { data: cgRows, error: cgErr } = await supabase
+        .from('device_caregivers')
+        .select('*')
+        .eq('device_id', cleanDeviceId)
+        .eq('status', 'active');
+
+      if (cgErr) {
+        return { members: [], error: cgErr.message || 'Unable to load family members.' };
+      }
+
+      return {
+        members: (cgRows || []).map((row: any) => ({
+          caregiverId: String(row.id || ''),
+          deviceId: String(row.device_id || cleanDeviceId),
+          caregiverUserId: String(row.caregiver_user_id || ''),
+          caregiverEmail: String(row.caregiver_email || ''),
+          displayName: row.display_name || null,
+          relationship: String(row.relationship || 'Family / Caregiver'),
+          role: row.role === 'viewer' ? 'viewer' : 'responder',
+          canViewTelemetry: row.can_view_telemetry !== false,
+          canAcknowledge: row.can_acknowledge !== false,
+          status: row.status === 'revoked' ? 'revoked' : 'active',
+          hasActivePushToken: false,
+          activePushDevicesCount: 0,
+          pushPlatforms: [],
+          lastPushSeenAt: null,
+          createdAt: String(row.created_at || new Date().toISOString()),
+        })),
+      };
+    } catch (err: any) {
+      return { members: [], error: err?.message || 'Unable to load family members.' };
+    }
+  },
+
+  async sendCaregiverTestAlert(params: {
+    deviceId: string;
+    caregiverUserId?: string;
+    note?: string;
+  }): Promise<{
+    success: boolean;
+    dispatchedCount?: number;
+    recipientCount?: number;
+    eventId?: string;
+    error?: string;
+    message?: string;
+  }> {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData?.session?.access_token) {
+        return { success: false, error: 'Authentication required to send a test alert.' };
+      }
+
+      if (!supabase.functions?.invoke) {
+        return { success: false, error: 'Caregiver test alerts require a connected Supabase backend.' };
+      }
+
+      const { data, error } = await supabase.functions.invoke('send-caregiver-test-alert', {
+        body: {
+          deviceId: params.deviceId.trim(),
+          caregiverUserId: params.caregiverUserId?.trim() || undefined,
+          note: params.note?.trim() || undefined,
+        },
+      });
+
+      if (error || !data?.success) {
+        return {
+          success: false,
+          dispatchedCount: Number(data?.dispatchedCount || 0),
+          error:
+            data?.message ||
+            data?.error ||
+            error?.message ||
+            'Failed to send caregiver test notification.',
+        };
+      }
+
+      return {
+        success: true,
+        dispatchedCount: Number(data.dispatchedCount || 0),
+        recipientCount: Number(data.recipientCount || 0),
+        eventId: data.eventId ? String(data.eventId) : undefined,
+        message: 'Test alert sent to authorized caregiver phones (real escalation disabled).',
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Failed to dispatch caregiver test alert.',
+      };
+    }
+  },
 };

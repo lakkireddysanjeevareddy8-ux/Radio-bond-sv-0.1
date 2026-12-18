@@ -42,6 +42,7 @@ jobs:
       - run: deno check supabase/functions/revoke-caregiver-access/index.ts
       - run: deno check supabase/functions/process-email-outbox/index.ts
       - run: deno check supabase/functions/resend-webhook/index.ts
+      - run: deno check supabase/functions/send-caregiver-test-alert/index.ts
       - run: deno test --allow-env --allow-net supabase/functions/device-emergency-ingress/index.test.ts
 
   real-supabase-db-and-integration:
@@ -60,12 +61,12 @@ jobs:
           version: v2.20.12
       - name: Start isolated local Supabase stack
         run: supabase start
-      - name: Execute Migrations 01-15, Rollback Parity & pgTAP Security Suite
+      - name: Execute Migrations 01-16, Rollback Parity & pgTAP Security Suite
         run: |
           mkdir -p ci-logs
           set -o pipefail
           {
-            echo "=== Applying bootstrap + migrations 01-15 ==="
+            echo "=== Applying bootstrap + migrations 01-16 ==="
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20260101000000_base_schema_bootstrap.sql
             for f in docs/migrations/[01][0-9]_*.sql; do
               case "$f" in
@@ -76,11 +77,13 @@ jobs:
             done
             echo "=== Executing pgTAP Suite ==="
             supabase test db
-            echo "=== Verifying Phase 3A.1 & 3A Rollback Parity ==="
+            echo "=== Verifying Phase 3B, 3A.1 & 3A Rollback Parity ==="
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/16_phase3b_family_safety_network_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/15_phase3a1_integrated_qualification_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/14_phase3a_email_outbox_and_caregiver_invites_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/14_phase3a_email_outbox_and_caregiver_invites.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/15_phase3a1_integrated_qualification.sql
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/16_phase3b_family_safety_network.sql
           } 2>&1 | tee ci-logs/migrations-pgtap.log
       - name: Serve Edge Functions locally & run authenticated API integration tests
         env:

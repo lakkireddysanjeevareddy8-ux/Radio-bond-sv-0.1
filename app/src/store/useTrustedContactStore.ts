@@ -7,12 +7,22 @@ import { storage } from '../utils/storage';
 interface TrustedContactStoreState {
   trustedContacts: TrustedContact[];
   deviceInvitations: DeviceCaregiverInvitationSummary[];
+  familyMembers: import('../types').DeviceCaregiverMember[];
   isLoading: boolean;
   error: string | null;
 
   loadContactsForDevice: (deviceId: string) => Promise<void>;
   loadDeviceInvitations: (deviceId: string) => Promise<void>;
-  inviteContact: (deviceId: string, email: string, name?: string) => Promise<{ success: boolean; error?: string; emailDeliveryStatus?: string }>;
+  loadFamilyMembers: (deviceId: string) => Promise<void>;
+  sendCaregiverTestAlert: (deviceId: string, caregiverUserId?: string) => Promise<{ success: boolean; dispatchedCount?: number; message?: string; error?: string }>;
+  removeCaregiverMember: (deviceId: string, caregiverUserId: string) => Promise<{ success: boolean; error?: string }>;
+  resetStore: () => void;
+  inviteContact: (
+    deviceId: string,
+    email: string,
+    name?: string,
+    options?: { relationship?: string; role?: 'viewer' | 'responder' }
+  ) => Promise<{ success: boolean; error?: string; emailDeliveryStatus?: string; simulated?: boolean }>;
   resendEmailInvitation: (deviceId: string, invitationId: string) => Promise<{ success: boolean; error?: string; retryAfterSeconds?: number; emailDeliveryStatus?: string }>;
   revokeEmailInvitation: (deviceId: string, invitationId: string) => Promise<{ success: boolean; error?: string }>;
   removeContact: (contactId: string) => Promise<{ success: boolean; error?: string }>;
@@ -24,6 +34,7 @@ const STORAGE_KEY_PREFIX = 'wsg_trusted_contacts_';
 export const useTrustedContactStore = create<TrustedContactStoreState>((set, get) => ({
   trustedContacts: [],
   deviceInvitations: [],
+  familyMembers: [],
   isLoading: false,
   error: null,
 
@@ -75,7 +86,12 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
     }
   },
 
-  inviteContact: async (deviceId: string, email: string, name?: string) => {
+  inviteContact: async (
+    deviceId: string,
+    email: string,
+    name?: string,
+    options?: { relationship?: string; role?: 'viewer' | 'responder' }
+  ) => {
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
       return { success: false, error: 'Please enter a valid email address.' };
@@ -93,7 +109,8 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
           deviceId,
           email: cleanEmail,
           displayName: name?.trim(),
-          role: 'responder',
+          relationship: options?.relationship?.trim() || 'Family / Caregiver',
+          role: options?.role || 'responder',
         });
         if (!emailRes.success) {
           return { success: false, error: emailRes.error || 'Could not queue caregiver invitation email.' };
@@ -102,6 +119,7 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
         return {
           success: true,
           emailDeliveryStatus: emailRes.emailDeliveryStatus,
+          simulated: emailRes.emailDeliveryStatus === 'queued',
         };
       }
 
@@ -215,5 +233,39 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
     } catch (err: any) {
       return { success: false, error: err.message || 'Failed to accept invite' };
     }
+  },
+
+  loadFamilyMembers: async (deviceId: string) => {
+    try {
+      const res = await CaregiverInvitationService.getDeviceFamilyOverview(deviceId);
+      if (!res.error) {
+        set({ familyMembers: res.members });
+      }
+    } catch {}
+  },
+
+  sendCaregiverTestAlert: async (deviceId: string, caregiverUserId?: string) => {
+    const res = await CaregiverInvitationService.sendCaregiverTestAlert({ deviceId, caregiverUserId });
+    return res;
+  },
+
+  removeCaregiverMember: async (deviceId: string, caregiverUserId: string) => {
+    const res = await CaregiverInvitationService.revokeDeviceInvitation({ deviceId, caregiverUserId });
+    if (res.success) {
+      await get().loadFamilyMembers(deviceId);
+      await get().loadDeviceInvitations(deviceId);
+      await get().loadContactsForDevice(deviceId);
+    }
+    return res;
+  },
+
+  resetStore: () => {
+    set({
+      trustedContacts: [],
+      deviceInvitations: [],
+      familyMembers: [],
+      isLoading: false,
+      error: null,
+    });
   },
 }));

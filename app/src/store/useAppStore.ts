@@ -369,6 +369,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
   signOut: async () => {
+    try {
+      const { EmergencyPushService } = require('../services/EmergencyPushService');
+      if (typeof EmergencyPushService?.deactivateCurrentInstallationToken === 'function') {
+        await EmergencyPushService.deactivateCurrentInstallationToken();
+      }
+    } catch {}
+    try {
+      const { useDeviceStore } = require('./useDeviceStore');
+      if (typeof useDeviceStore?.getState === 'function') {
+        useDeviceStore.getState().clearAccountSessionDevices?.();
+      }
+    } catch {}
+    try {
+      const { useTrustedContactStore } = require('./useTrustedContactStore');
+      if (typeof useTrustedContactStore?.getState === 'function') {
+        useTrustedContactStore.getState().resetStore?.();
+      }
+    } catch {}
     await supabase.auth.signOut();
     set({ user: null, session: null });
   },

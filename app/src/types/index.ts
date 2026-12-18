@@ -53,6 +53,7 @@ export type EmergencyEventStatus =
   | 'escalating'
   | 'resolved'
   | 'cancelled'
+  | 'responding'
   | 'failed'
   | 'ACTIVE'
   | 'ACKNOWLEDGED'
@@ -103,6 +104,11 @@ export interface EmergencyEvent {
     status: 'pending' | 'sent' | 'delivered' | 'failed';
     priority?: number;
   }>;
+  respondingUserId?: string | null;
+  respondingActorName?: string | null;
+  respondingAt?: string | null;
+  acknowledgements?: EmergencyAcknowledgementEntry[];
+  deviceRoom?: string | null;
 }
 
 // WSG-01 App-Only Emergency & Trusted Contact Types
@@ -284,6 +290,39 @@ export interface DeviceCaregiverInvitationSummary {
   emailDeliveryStatus: EmailDeliveryStatus;
   emailDeliveryUpdatedAt?: string | null;
   emailErrorSummary?: string | null;
+}
+
+export type CaregiverRole = 'viewer' | 'responder';
+
+export interface DeviceCaregiverMember {
+  caregiverId: string;
+  deviceId: string;
+  caregiverUserId: string;
+  caregiverEmail: string;
+  displayName?: string | null;
+  relationship: string;
+  role: CaregiverRole;
+  canViewTelemetry: boolean;
+  canAcknowledge: boolean;
+  status: 'active' | 'revoked';
+  hasActivePushToken: boolean;
+  activePushDevicesCount: number;
+  pushPlatforms: string[];
+  lastPushSeenAt?: string | null;
+  createdAt: string;
+}
+
+export interface EmergencyAcknowledgementEntry {
+  id: string;
+  emergencyEventId: string;
+  deviceId: string;
+  actorUserId: string;
+  actorName?: string | null;
+  actorEmail?: string | null;
+  actorRole: 'owner' | 'caregiver' | 'system';
+  action: 'acknowledged' | 'responding' | 'resolved' | 'cancelled';
+  note?: string | null;
+  createdAt: string;
 }
 
 // Feature 2: Daily Check-in & Wellness Visits
