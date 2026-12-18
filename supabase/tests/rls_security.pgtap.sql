@@ -254,7 +254,9 @@ SELECT is(
   'ingest_emergency_atomic atomically enqueues durable outbox job inside the same transaction'
 );
 
+SET LOCAL ROLE service_role;
 UPDATE public.emergency_events SET status = 'resolved' WHERE id = '88888888-1111-4111-8111-111111111111'::uuid;
+RESET ROLE;
 
 SELECT is(
   (public.ingest_emergency_atomic(
