@@ -1,0 +1,82 @@
+name: WSG-01 Backend Security & Qualification CI
+
+on:
+  pull_request:
+    branches: [main, 'phase-*']
+  push:
+    branches: ['phase-*']
+  workflow_dispatch:
+
+jobs:
+  mobile-unit-and-typecheck:
+    name: TypeScript & Jest Security Suite
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: node --stack-size=8192 ./node_modules/typescript/bin/tsc --noEmit
+      - run: npm test -- --watchAll=false --coverage
+
+  deno-edge-functions:
+    name: Deno Edge Function Checks & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v1.46.x
+      - run: deno check supabase/functions/device-emergency-ingress/index.ts
+      - run: deno check supabase/functions/emergency-push-dispatch/index.ts
+      - run: deno check supabase/functions/escalate-emergency/index.ts
+      - run: deno test --allow-env --allow-net supabase/functions/device-emergency-ingress/index.test.ts
+
+  real-supabase-db-and-integration:
+    name: Isolated Supabase Migrations, pgTAP & API Integration Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+      - run: cd app && npm ci
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Start isolated local Supabase stack
+        run: supabase start
+      - name: Verify fresh schema + migrations 01-13 and pgTAP RLS tests
+        run: |
+          psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20260101000000_base_schema_bootstrap.sql
+          for f in docs/migrations/[01][0-9]_*.sql; do
+            case "$f" in
+              *_rollback.sql) continue ;;
+            esac
+            echo "Applying $f"
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f "$f"
+          done
+          supabase test db
+      - name: Serve Edge Functions locally & run authenticated API integration tests
+        env:
+          TEST_SUPABASE_URL: http://127.0.0.1:54321
+        run: |
+          STATUS_JSON=$(supabase status -o json)
+          export TEST_SUPABASE_ANON_KEY=$(echo "$STATUS_JSON" | jq -r .ANON_KEY)
+          export TEST_SUPABASE_SERVICE_ROLE_KEY=$(echo "$STATUS_JSON" | jq -r .SERVICE_ROLE_KEY)
+          supabase functions serve --no-verify-jwt &
+          FUNC_PID=$!
+          sleep 5
+          node tests/integration/backendSecurity.integration.mjs
+          kill $FUNC_PID || true
+      - name: Stop isolated Supabase stack
+        if: always()
+        run: supabase stop --no-backup

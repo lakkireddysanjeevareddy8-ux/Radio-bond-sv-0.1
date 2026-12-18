@@ -69,7 +69,10 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      const ownerId = user?.id || '00000000-0000-0000-0000-000000000000';
+      if (!user?.id) {
+        return { success: false, error: 'Authentication required to invite trusted contacts.' };
+      }
+      const ownerId = user.id;
 
       const newRecord = {
         device_id: deviceId,
@@ -85,19 +88,19 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
         .select()
         .single();
 
-      if (error) {
-        console.warn('[TrustedContacts] Supabase insert note:', error.message);
+      if (error || !data) {
+        console.warn('[TrustedContacts] Supabase insert failed:', error?.message);
+        return { success: false, error: error?.message || 'Could not save trusted contact invitation.' };
       }
 
-      // Add to local state (optimistic & offline-friendly)
       const contactObj: TrustedContact = {
-        id: data ? String(data.id) : `tc_${Date.now()}`,
+        id: String(data.id),
         deviceId,
         ownerUserId: ownerId,
         contactEmail: cleanEmail,
         contactName: name?.trim() || null,
         status: 'pending',
-        createdAt: new Date().toISOString(),
+        createdAt: data.created_at || new Date().toISOString(),
       };
 
       const updated = [contactObj, ...get().trustedContacts.filter((c) => c.contactEmail !== cleanEmail)];
@@ -115,7 +118,10 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
       const target = get().trustedContacts.find((c) => c.id === contactId);
       const deviceId = target?.deviceId;
 
-      await supabase.from('trusted_contacts').delete().eq('id', contactId);
+      const { error } = await supabase.from('trusted_contacts').delete().eq('id', contactId);
+      if (error) {
+        return { success: false, error: error.message || 'Failed to remove trusted contact.' };
+      }
 
       const filtered = get().trustedContacts.filter((c) => c.id !== contactId);
       set({ trustedContacts: filtered });
@@ -132,18 +138,26 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
   acceptInvite: async (contactId: string) => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
+      if (!user?.id) {
+        return { success: false, error: 'Authentication required to accept invitation.' };
+      }
 
-      await supabase
+      const { error } = await supabase
         .from('trusted_contacts')
         .update({
           status: 'accepted',
-          contact_user_id: user?.id,
+          contact_user_id: user.id,
           updated_at: new Date().toISOString(),
         })
-        .eq('id', contactId);
+        .eq('id', contactId)
+        .eq('status', 'pending');
+
+      if (error) {
+        return { success: false, error: error.message || 'Failed to accept invitation.' };
+      }
 
       const updated = get().trustedContacts.map((c) =>
-        c.id === contactId ? { ...c, status: 'accepted' as const, contactUserId: user?.id } : c
+        c.id === contactId ? { ...c, status: 'accepted' as const, contactUserId: user.id } : c
       );
       set({ trustedContacts: updated });
 

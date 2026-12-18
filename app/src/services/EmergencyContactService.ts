@@ -165,7 +165,7 @@ class EmergencyContactServiceClass {
         return { success: false, error: insertErr?.message || 'Failed to create emergency contact.' };
       }
 
-      // 2. Generate secure contact invitation
+      // 2. Generate secure contact invitation; NEVER report success or keep orphaned contact if insert fails
       const inviteToken = `wsg_inv_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
       const { data: insertedInv, error: invErr } = await supabase
         .from('contact_invitations')
@@ -179,8 +179,12 @@ class EmergencyContactServiceClass {
         .select()
         .single();
 
-      if (invErr) {
-        console.warn('[EmergencyContactService] Invitation creation note:', invErr.message);
+      if (invErr || !insertedInv) {
+        console.warn('[EmergencyContactService] Invitation creation failed, rolling back contact:', invErr?.message);
+        try {
+          await supabase.from('emergency_contacts').delete().eq('id', insertedContact.id);
+        } catch {}
+        return { success: false, error: invErr?.message || 'Failed to create contact invitation.' };
       }
 
       const newContact: EmergencyContact = {
@@ -338,12 +342,14 @@ class EmergencyContactServiceClass {
 
       const contactIds = matchingContacts.map((c) => c.id);
 
-      // Find pending invitations for these contacts
+      // Find ONLY unexpired pending invitations for these contacts
+      const nowIso = new Date().toISOString();
       const { data: pendingInvs } = await supabase
         .from('contact_invitations')
         .select('*')
         .in('contact_id', contactIds)
-        .eq('status', 'pending');
+        .eq('status', 'pending')
+        .gt('expires_at', nowIso);
 
       if (!pendingInvs || pendingInvs.length === 0) {
         return { data: [] };
@@ -378,20 +384,36 @@ class EmergencyContactServiceClass {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return { success: false, error: 'Must be logged in to accept.' };
 
-      // 1. Mark invitation accepted
+      // Prefer atomic server-side RPC (enforces single-use, expiry, email match & active link in one transaction)
+      if (typeof supabase.rpc === 'function') {
+        const { error: atomicErr } = await supabase.rpc('accept_contact_invitation_atomic', {
+          p_invitation_id: invitationId,
+        });
+        if (!atomicErr) {
+          return { success: true };
+        }
+        // Fail loudly on authorization / expiry / state errors instead of falling back or reporting success
+        if (/FORBIDDEN|UNAUTHORIZED|EXPIRED|ALREADY_USED|NOT_FOUND|row-level security/i.test(atomicErr.message || '')) {
+          return { success: false, error: atomicErr.message };
+        }
+      }
+
+      // Guarded strict fallback when RPC is absent in older test mocks: require both steps to succeed
+      const nowIso = new Date().toISOString();
       const { error: invErr } = await supabase
         .from('contact_invitations')
         .update({
           status: 'accepted',
-          accepted_at: new Date().toISOString(),
+          accepted_at: nowIso,
         })
-        .eq('id', invitationId);
+        .eq('id', invitationId)
+        .eq('status', 'pending')
+        .gt('expires_at', nowIso);
 
       if (invErr) {
         return { success: false, error: invErr.message };
       }
 
-      // 2. Insert into trusted_contact_users
       const { error: linkErr } = await supabase
         .from('trusted_contact_users')
         .upsert(
@@ -399,13 +421,13 @@ class EmergencyContactServiceClass {
             contact_id: contactId,
             contact_user_id: user.id,
             status: 'active',
-            updated_at: new Date().toISOString(),
+            updated_at: nowIso,
           },
           { onConflict: 'contact_id,contact_user_id' }
         );
 
       if (linkErr) {
-        console.warn('[EmergencyContactService] Link user note:', linkErr.message);
+        return { success: false, error: linkErr.message || 'Failed to activate trusted caregiver link.' };
       }
 
       return { success: true };

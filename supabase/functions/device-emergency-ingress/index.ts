@@ -547,36 +547,54 @@ export async function handleDeviceEmergencyIngress(
       );
     }
 
-    const externalEventId = rawExternalId || `${deviceId}-${nowMs}-${uuidFn().slice(0, 8)}`;
+    // Parse & validate timestamp / replay window
+    const tsResult = parseHardwareTimestamp(body.timestamp, nowMs);
+    const rawExtId = rawExternalId || `${deviceId}-${nowMs}-${uuidFn().slice(0, 8)}`;
+    let externalEventId = rawExtId;
 
     // Check database-level idempotency / duplicate before timestamp rejection on retries of known events
     const { data: existingEvent } = await supabase
       .from('emergency_events')
-      .select('id, external_event_id, status, detected_at, is_test')
+      .select('id, external_event_id, status, detected_at, server_received_at, hardware_uptime_sec, is_test')
       .eq('device_id', deviceId)
       .eq('external_event_id', externalEventId)
       .maybeSingle();
 
     if (existingEvent) {
-      return jsonResponse(
-        {
-          status: 'OK',
-          success: true,
-          duplicate: true,
-          eventId: existingEvent.id,
-          externalEventId: existingEvent.external_event_id || externalEventId,
-          deviceId,
-          delivered: true,
-          pushDispatched: false,
-          recipientsCount: 0,
-          timestamp: existingEvent.detected_at || new Date(nowMs).toISOString(),
-        },
-        200
-      );
+      const priorReceivedMs = Date.parse(existingEvent.server_received_at || existingEvent.detected_at || '');
+      const isClosedPriorEvent = ['resolved', 'cancelled'].includes(String(existingEvent.status || '').toLowerCase());
+      const isHardwareRebootCollision =
+        Boolean(rawExternalId) &&
+        isClosedPriorEvent &&
+        tsResult.ok &&
+        tsResult.hardwareUptimeSec !== null &&
+        existingEvent.hardware_uptime_sec !== null &&
+        Number.isFinite(priorReceivedMs) &&
+        nowMs - priorReceivedMs > 60_000;
+
+      if (!isHardwareRebootCollision) {
+        return jsonResponse(
+          {
+            status: 'OK',
+            success: true,
+            duplicate: true,
+            eventId: existingEvent.id,
+            externalEventId: existingEvent.external_event_id || externalEventId,
+            deviceId,
+            delivered: true,
+            pushDispatched: false,
+            recipientsCount: 0,
+            timestamp: existingEvent.detected_at || new Date(nowMs).toISOString(),
+          },
+          200
+        );
+      }
+
+      // Firmware restarted and monotonic millis()/counter collided with an old closed event:
+      // disambiguate so the genuine post-reboot emergency is never suppressed!
+      externalEventId = `${rawExtId.slice(0, 96)}#reboot-${nowMs}`;
     }
 
-    // Parse & validate timestamp / replay window
-    const tsResult = parseHardwareTimestamp(body.timestamp, nowMs);
     if (!tsResult.ok) {
       return jsonResponse(
         { status: 'ERROR', error: tsResult.error, message: tsResult.message },
@@ -766,6 +784,22 @@ export async function handleDeviceEmergencyIngress(
         }
       }
 
+      // Unified device-scoped caregivers: device_caregivers(status='active')
+      try {
+        const { data: unifiedCaregivers } = await supabase
+          .from('device_caregivers')
+          .select('caregiver_user_id')
+          .eq('device_id', deviceId)
+          .eq('owner_user_id', effectiveOwnerId)
+          .eq('status', 'active');
+
+        for (const uc of unifiedCaregivers || []) {
+          if (uc?.caregiver_user_id && !allowedUserRoles.has(uc.caregiver_user_id)) {
+            allowedUserRoles.set(uc.caregiver_user_id, false);
+          }
+        }
+      } catch {}
+
       // Legacy caregivers: trusted_contacts(status='accepted', owner_user_id=effectiveOwnerId)
       const { data: legacyContacts } = await supabase
         .from('trusted_contacts')
@@ -897,7 +931,7 @@ export async function handleDeviceEmergencyIngress(
       }
     }
 
-    // 7. Audit Notifications in emergency_notifications Table using internal UUID
+    // 7. Audit Notifications & Enqueue Durable Outbox Retry When Delivery Fails
     if (isValidUuid(internalEventUuid)) {
       const seenNotifUsers = new Set<string>();
       for (const r of uniqueRecipients) {
@@ -914,6 +948,33 @@ export async function handleDeviceEmergencyIngress(
               delivered_at: pushSuccess ? tsResult.serverReceivedAtIso : undefined,
               failed_at: !pushSuccess ? tsResult.serverReceivedAtIso : undefined,
             });
+          } catch {}
+        }
+
+        if (!pushSuccess && r.user_id && r.push_token) {
+          try {
+            await supabase.from('emergency_notification_outbox').upsert(
+              {
+                emergency_event_id: internalEventUuid,
+                device_id: deviceId,
+                recipient_user_id: r.user_id,
+                push_token: r.push_token,
+                payload: {
+                  title: notifTitle,
+                  body: notifBody,
+                  eventId: internalEventUuid,
+                  externalEventId,
+                  deviceId,
+                  trigger,
+                  isTest,
+                },
+                status: 'failed',
+                attempts: 1,
+                next_attempt_at: new Date(nowMs + 30_000).toISOString(),
+                last_error: 'Initial Expo Push dispatch failed',
+              },
+              { onConflict: 'emergency_event_id,recipient_user_id,push_token' }
+            );
           } catch {}
         }
       }

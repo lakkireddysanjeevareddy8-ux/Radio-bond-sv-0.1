@@ -255,6 +255,22 @@ export async function handleEmergencyPushDispatch(
         }
       }
 
+      try {
+        const { data: unifiedCaregivers } = await supabase
+          .from('device_caregivers')
+          .select('caregiver_user_id')
+          .eq('device_id', deviceId)
+          .eq('owner_user_id', verifiedOwnerId)
+          .eq('status', 'active');
+
+        for (const uc of unifiedCaregivers || []) {
+          if (uc?.caregiver_user_id && !trustedUserIds.includes(uc.caregiver_user_id)) {
+            trustedUserIds.push(uc.caregiver_user_id);
+            authorizedUserIds.add(uc.caregiver_user_id);
+          }
+        }
+      } catch {}
+
       const { data: legacyContacts } = await supabase
         .from('trusted_contacts')
         .select('contact_user_id')

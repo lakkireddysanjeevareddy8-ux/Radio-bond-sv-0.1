@@ -109,17 +109,22 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
           setUser(verifiedSession.user);
           setSession(verifiedSession);
 
-          // Auto-link caregiver invitations for this verified email
+          // Auto-link ONLY pending caregiver invitations for this verified email
           if (verifiedSession.user?.email) {
             try {
-              await supabase
+              const { error: linkErr } = await supabase
                 .from('trusted_contacts')
                 .update({
                   contact_user_id: verifiedSession.user.id,
                   status: 'accepted',
                   updated_at: new Date().toISOString(),
                 })
-                .eq('contact_email', verifiedSession.user.email.toLowerCase().trim());
+                .eq('contact_email', verifiedSession.user.email.toLowerCase().trim())
+                .eq('status', 'pending');
+
+              if (linkErr) {
+                console.warn('[SignIn] Could not link pending caregiver invite:', linkErr.message);
+              }
 
               await useDeviceStore.getState().loadSharedDevices();
             } catch (linkErr) {
