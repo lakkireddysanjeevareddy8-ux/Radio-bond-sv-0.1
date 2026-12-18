@@ -73,8 +73,14 @@ export class EscalationEngineServiceClass {
     const settings = useEmergencyContactStore.getState().settings;
     const isTest = Boolean(event.isTest || event.isTestAlert || event.trigger === 'TEST');
 
-    // 1. If location sharing is enabled and not a test, query coordinates
-    if (settings.shareLocationOnEmergency && !isTest) {
+    // 1. Test events are strictly isolated from caregiver escalation
+    if (isTest) {
+      console.log(`[EscalationEngine] Test emergency (${this.currentEventId}) isolated — caregiver escalation suppressed.`);
+      return;
+    }
+
+    // 2. If location sharing is enabled and not a test, query coordinates
+    if (settings.shareLocationOnEmergency) {
       this.getCurrentLocation().then(async (loc) => {
         if (loc) {
           event.locationLat = loc.lat;
@@ -98,14 +104,13 @@ export class EscalationEngineServiceClass {
       });
     }
 
-    // 2. If automatic escalation is disabled, owner must manually trigger
-    if (!settings.automaticEscalationEnabled && !isTest) {
+    // 3. If automatic escalation is disabled, owner must manually trigger
+    if (!settings.automaticEscalationEnabled) {
       console.log('[EscalationEngine] Automatic escalation disabled by settings.');
       return;
     }
 
-    // Delay duration (for test alert, compressed to 10s if default is longer)
-    const delay = isTest ? 10 : (settings.escalationDelaySeconds || 30);
+    const delay = settings.escalationDelaySeconds || 30;
     this.remainingSeconds = delay;
     this.onCountdownTickCallback?.(this.remainingSeconds);
 
@@ -143,6 +148,18 @@ export class EscalationEngineServiceClass {
     const eventId = event.eventId || event.id;
     console.log(`[EscalationEngine] Escalation countdown expired for ${eventId}. Dispatching to trusted contacts...`);
 
+    const isTest = Boolean(
+      event.isTest ||
+      event.isTestAlert ||
+      event.source === 'test' ||
+      event.trigger === 'APP_TEST' ||
+      event.trigger === 'TEST'
+    );
+    if (isTest) {
+      console.log(`[EscalationEngine] Ignoring escalation trigger for test emergency ${eventId}.`);
+      return;
+    }
+
     // 1. Update event status to 'escalating'
     event.status = 'escalating';
     useAppStore.getState().setActiveEmergency({ ...event, status: 'escalating' });
@@ -177,7 +194,6 @@ export class EscalationEngineServiceClass {
     }
 
     // 4. Dispatch push notification to each target contact
-    const isTest = Boolean(event.isTest || event.isTestAlert);
     const user = useAppStore.getState().user;
     const ownerName = user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'WSG-01 User';
 
@@ -224,7 +240,7 @@ export class EscalationEngineServiceClass {
         return;
       }
 
-      // 1. Fetch recipient push tokens from notification_devices or device_push_tokens
+      // 1. Fetch recipient push tokens strictly scoped to linkedUserId (never query unscoped tables across tenants)
       let tokens: string[] = [];
 
       if (contact.linkedUserId) {
@@ -237,18 +253,18 @@ export class EscalationEngineServiceClass {
         if (devRows && devRows.length > 0) {
           tokens = devRows.map((r) => r.push_token);
         }
-      }
 
-      // Fallback: check device_push_tokens by contact_email
-      if (tokens.length === 0) {
-        const { data: legacyRows } = await supabase
-          .from('device_push_tokens')
-          .select('push_token')
-          .eq('active', true);
+        if (tokens.length === 0 && event.deviceId) {
+          const { data: scopedRows } = await supabase
+            .from('device_push_tokens')
+            .select('push_token')
+            .eq('device_id', event.deviceId)
+            .eq('user_id', contact.linkedUserId)
+            .eq('active', true);
 
-        if (legacyRows && legacyRows.length > 0) {
-          // If token registered for matching user/device
-          tokens = legacyRows.map((r) => r.push_token).slice(0, 1);
+          if (scopedRows && scopedRows.length > 0) {
+            tokens = scopedRows.map((r) => r.push_token);
+          }
         }
       }
 
@@ -286,7 +302,7 @@ export class EscalationEngineServiceClass {
         body,
         sound: isTest ? 'default' : 'emergency_siren.wav',
         priority: 'high',
-        channelId: isTest ? 'device_maintenance' : 'emergency_alerts',
+        channelId: 'emergency_alerts_v2',
         data: {
           type: 'WSG01_EMERGENCY',
           eventId: eventId,

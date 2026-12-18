@@ -398,26 +398,39 @@ export class DeviceCommunicationService {
     // 1. Dispatch locally
     this.onEmergencyEvent?.(event);
 
-    // 2. Persist to Supabase if connected
+    // 2. Persist to Supabase if connected (separate UUID primary key vs hardware external_event_id)
     try {
-      await supabase.from('emergency_events').insert({
-        id: eventId.startsWith('emg_') ? undefined : eventId,
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventId);
+      const { error: evErr } = await supabase.from('emergency_events').insert({
+        ...(isUuid ? { id: eventId } : {}),
+        external_event_id: eventId,
         owner_user_id: user?.id,
         device_id: params.deviceId,
-        event_type: 'emergency',
+        event_type: params.isTest ? 'test_emergency' : 'emergency',
         severity: (params.severity || 'CRITICAL').toLowerCase(),
         status: 'active',
-        source: params.source || 'manual_device_trigger',
+        trigger: params.trigger,
+        is_test: Boolean(params.isTest),
+        source: params.isTest ? 'test' : (params.source || 'manual_device_trigger'),
+        server_received_at: event.timestamp,
         metadata: params.metadata || {},
       });
+      if (evErr) {
+        console.warn('[DeviceCommunicationService] emergency_events insert error:', evErr.message);
+      }
 
-      // Also insert into legacy emergencies table for ESP32 compatibility
-      await supabase.from('emergencies').insert({
+      // Also insert into legacy emergencies table for compatibility
+      const { error: legacyErr } = await supabase.from('emergencies').insert({
         device_id: params.deviceId,
+        owner_user_id: user?.id,
+        external_event_id: eventId,
         trigger: params.trigger,
         status: 'ACTIVE',
         is_test: Boolean(params.isTest),
       });
+      if (legacyErr) {
+        console.warn('[DeviceCommunicationService] emergencies insert note:', legacyErr.message);
+      }
     } catch (e) {
       console.warn('[DeviceCommunicationService] Could not persist emergency event to Supabase:', e);
     }
@@ -481,28 +494,42 @@ export class DeviceCommunicationService {
         return true;
       }
 
-      // 3. Update Supabase emergency_events
+      // 3. Update Supabase emergency_events using UUID or external_event_id without silent auth failures
       const user = useAppStore.getState().user;
-      await supabase
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventId);
+      const evUpdate = supabase
         .from('emergency_events')
         .update({
           status: 'acknowledged',
           acknowledged_at: new Date().toISOString(),
           ...(user?.id ? { acknowledged_by: user.id } : {}),
-        })
-        .eq('id', eventId);
+          updated_at: new Date().toISOString(),
+        });
+      const { error: evErr } = isUuid
+        ? await evUpdate.eq('id', eventId)
+        : await evUpdate.eq('external_event_id', eventId);
+
+      if (evErr) {
+        console.warn('[DeviceCommunicationService] Backend acknowledge denied/failed:', evErr.message);
+        if (user?.id && /row-level security|permission|forbidden|42501/i.test(evErr.message || '')) {
+          return false;
+        }
+      }
 
       // 4. Update legacy emergencies
       const numId = Number(eventId);
       const query = supabase.from('emergencies').update({
         status: 'ACKNOWLEDGED',
         acknowledged_at: new Date().toISOString(),
+        ...(user?.id ? { acknowledged_by: user.id } : {}),
       });
 
-      if (!isNaN(numId)) {
+      if (!isNaN(numId) && Number.isInteger(numId) && numId > 0) {
         await query.eq('id', numId);
+      } else if (isUuid) {
+        await query.eq('emergency_event_uuid', eventId);
       } else {
-        await query.eq('id', eventId);
+        await query.eq('external_event_id', eventId);
       }
       return true;
     } catch (err) {
@@ -562,28 +589,42 @@ export class DeviceCommunicationService {
       }
 
       try {
-        await supabase
+        const user = useAppStore.getState().user;
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventId);
+        const evCancel = supabase
           .from('emergency_events')
           .update({
             status: 'cancelled',
             resolved_at: new Date().toISOString(),
-          })
-          .eq('id', eventId);
+            ...(user?.id ? { resolved_by: user.id } : {}),
+            updated_at: new Date().toISOString(),
+          });
+        const { error: cancelErr } = isUuid
+          ? await evCancel.eq('id', eventId)
+          : await evCancel.eq('external_event_id', eventId);
+
+        if (cancelErr && /row-level security|permission|forbidden|42501/i.test(cancelErr.message || '')) {
+          console.warn('[DeviceCommunicationService] Cancel forbidden:', cancelErr.message);
+          return false;
+        }
       } catch (supErr) {
         console.log('[DeviceCommunicationService] Supabase cancel note (offline/Bluetooth-only):', supErr);
       }
 
       const numId = Number(eventId);
+      const isUuidLegacy = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventId);
       const query = supabase.from('emergencies').update({
         status: 'CANCELLED',
         resolved: true,
         resolved_at: new Date().toISOString(),
       });
 
-      if (!isNaN(numId)) {
+      if (!isNaN(numId) && Number.isInteger(numId) && numId > 0) {
         await query.eq('id', numId);
+      } else if (isUuidLegacy) {
+        await query.eq('emergency_event_uuid', eventId);
       } else {
-        await query.eq('id', eventId);
+        await query.eq('external_event_id', eventId);
       }
 
       this.onEmergencyResolved?.();
@@ -618,13 +659,24 @@ export class DeviceCommunicationService {
 
       // Update emergency_events
       try {
-        await supabase
+        const user = useAppStore.getState().user;
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventId);
+        const evResolve = supabase
           .from('emergency_events')
           .update({
             status: 'resolved',
             resolved_at: new Date().toISOString(),
-          })
-          .eq('id', eventId);
+            ...(user?.id ? { resolved_by: user.id } : {}),
+            updated_at: new Date().toISOString(),
+          });
+        const { error: resErr } = isUuid
+          ? await evResolve.eq('id', eventId)
+          : await evResolve.eq('external_event_id', eventId);
+
+        if (resErr && /row-level security|permission|forbidden|42501/i.test(resErr.message || '')) {
+          console.warn('[DeviceCommunicationService] Resolve forbidden:', resErr.message);
+          return false;
+        }
 
         const numId = Number(eventId);
         const query = supabase.from('emergencies').update({
@@ -633,10 +685,12 @@ export class DeviceCommunicationService {
           resolved_at: new Date().toISOString(),
         });
 
-        if (!isNaN(numId)) {
+        if (!isNaN(numId) && Number.isInteger(numId) && numId > 0) {
           await query.eq('id', numId);
+        } else if (isUuid) {
+          await query.eq('emergency_event_uuid', eventId);
         } else {
-          await query.eq('id', eventId);
+          await query.eq('external_event_id', eventId);
         }
       } catch (supErr) {
         console.log('[DeviceCommunicationService] Supabase resolve note (offline/Bluetooth-only):', supErr);

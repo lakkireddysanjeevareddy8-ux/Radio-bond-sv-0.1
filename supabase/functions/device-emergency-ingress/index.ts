@@ -2,219 +2,749 @@
 // Authenticated IoT ingress endpoint for WSG-01 hardware devices reporting
 // emergency events over Wi-Fi directly to the cloud backend.
 //
-// Authentication: Validates x-device-id and x-device-token (pairing token)
-// against the devices table without embedding service-role keys in firmware.
+// Security Model (Phase 2A):
+// - Mandatory constant-time pairing token verification against isolated device_secrets
+//   (no NULL/empty token bypass, no hardcoded/unclaimed device fallback).
+// - Strict payload size, JSON shape, schema column, and timestamp validation.
+// - Per-IP + per-device rate limiting and replay protection without suppressing
+//   distinct legitimate simultaneous emergencies.
+// - Database-level idempotency scoped to (device_id, external_event_id).
+// - Internal database UUID separated from hardware external_event_id.
+// - Hardware monotonic uptime preserved cleanly without epoch misinterpretation.
+// - Test emergencies isolated from caregiver escalation/broadcasting.
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.39.8';
 
-interface DeviceEmergencyPayload {
+export interface DeviceEmergencyPayload {
   type?: string;
   event?: string;
   id?: string;
   eventId?: string;
+  nonce?: string;
   deviceId?: string;
   deviceName?: string;
   trigger?: string;
   source?: string;
   timestamp?: number | string;
   is_test?: boolean;
+  isTest?: boolean;
   severity?: string;
   stillness_seconds?: number;
   token?: string;
   location_lat?: number;
   location_lng?: number;
   location_shared?: boolean;
+  metadata?: Record<string, unknown>;
 }
 
-serve(async (req: Request) => {
+export interface IngressDependencies {
+  supabase?: any;
+  fetchFn?: typeof fetch;
+  nowFn?: () => number;
+  uuidFn?: () => string;
+  rateLimitMap?: Map<string, { windowStartMs: number; count: number }>;
+  maxPayloadBytes?: number;
+  deviceMaxPerMinute?: number;
+  ipMaxPerMinute?: number;
+}
+
+const DEFAULT_MAX_PAYLOAD_BYTES = 16 * 1024; // 16 KB
+const DEFAULT_DEVICE_MAX_PER_MINUTE = 20;
+const DEFAULT_IP_MAX_PER_MINUTE = 60;
+const MIN_UNIX_EPOCH_2020_SEC = 1_577_836_800; // 2020-01-01T00:00:00Z
+const MAX_UPTIME_SENTINEL_SEC = 1_000_000_000; // < 1e9 cannot be a post-2001 Unix timestamp; ESP32 millis()/1000
+const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+const MAX_REPLAY_AGE_MS = 15 * 60 * 1000;
+
+const ALLOWED_SOURCES = new Set([
+  'voice_keyword',
+  'manual_device_trigger',
+  'fall_or_immobility',
+  'future_sensor_trigger',
+  'test',
+  'sensor',
+  'app',
+]);
+
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-device-id, x-device-token, x-idempotency-key',
+};
+
+function jsonResponse(body: Record<string, unknown>, status: number): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json', ...CORS_HEADERS },
+  });
+}
+
+function timingSafeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function isValidUuid(val: string | undefined | null): val is string {
+  return Boolean(
+    val && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(val)
+  );
+}
+
+function normalizeSource(rawSource: unknown, trigger: string, isTest: boolean): string {
+  if (isTest) return 'test';
+  const candidate = typeof rawSource === 'string' ? rawSource.trim().toLowerCase() : '';
+  if (ALLOWED_SOURCES.has(candidate)) return candidate;
+  const upperTrigger = trigger.toUpperCase();
+  if (upperTrigger.includes('VOICE')) return 'voice_keyword';
+  if (upperTrigger.includes('FALL') || upperTrigger.includes('IMMOBIL') || upperTrigger.includes('RADAR')) {
+    return 'fall_or_immobility';
+  }
+  if (upperTrigger.includes('BUTTON') || upperTrigger.includes('MANUAL')) return 'manual_device_trigger';
+  return 'sensor';
+}
+
+function normalizeSeverity(rawSeverity: unknown): 'critical' | 'warning' | 'info' {
+  const s = typeof rawSeverity === 'string' ? rawSeverity.trim().toLowerCase() : '';
+  if (s === 'warning') return 'warning';
+  if (s === 'info') return 'info';
+  return 'critical';
+}
+
+interface ParsedTimestamp {
+  ok: true;
+  detectedAtIso: string;
+  serverReceivedAtIso: string;
+  hardwareTimestampRaw: string | null;
+  hardwareUptimeSec: number | null;
+}
+
+interface ParsedTimestampError {
+  ok: false;
+  status: number;
+  error: 'INVALID_TIMESTAMP' | 'REPLAY_REJECTED';
+  message: string;
+}
+
+function parseHardwareTimestamp(
+  rawTs: unknown,
+  nowMs: number
+): ParsedTimestamp | ParsedTimestampError {
+  const serverReceivedAtIso = new Date(nowMs).toISOString();
+
+  if (rawTs === undefined || rawTs === null || rawTs === '') {
+    return {
+      ok: true,
+      detectedAtIso: serverReceivedAtIso,
+      serverReceivedAtIso,
+      hardwareTimestampRaw: null,
+      hardwareUptimeSec: null,
+    };
+  }
+
+  if (typeof rawTs === 'number') {
+    if (!Number.isFinite(rawTs) || rawTs < 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_TIMESTAMP',
+        message: 'Numeric timestamp must be a finite non-negative value',
+      };
+    }
+
+    // ESP32 firmware currently transmits millis() / 1000 uptime seconds (values < 1e9)
+    if (rawTs < MAX_UPTIME_SENTINEL_SEC) {
+      return {
+        ok: true,
+        detectedAtIso: serverReceivedAtIso,
+        serverReceivedAtIso,
+        hardwareTimestampRaw: String(rawTs),
+        hardwareUptimeSec: Math.floor(rawTs),
+      };
+    }
+
+    // Distinguish Unix epoch seconds vs milliseconds
+    const epochMs = rawTs < 10_000_000_000 ? rawTs * 1000 : rawTs;
+    if (epochMs < MIN_UNIX_EPOCH_2020_SEC * 1000) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_TIMESTAMP',
+        message: 'Numeric timestamp is outside valid range',
+      };
+    }
+
+    if (epochMs > nowMs + MAX_FUTURE_SKEW_MS) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_TIMESTAMP',
+        message: 'Timestamp cannot be far in the future',
+      };
+    }
+
+    if (epochMs < nowMs - MAX_REPLAY_AGE_MS) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'REPLAY_REJECTED',
+        message: 'Stale emergency timestamp rejected outside allowed replay window',
+      };
+    }
+
+    return {
+      ok: true,
+      detectedAtIso: new Date(epochMs).toISOString(),
+      serverReceivedAtIso,
+      hardwareTimestampRaw: String(rawTs),
+      hardwareUptimeSec: null,
+    };
+  }
+
+  if (typeof rawTs === 'string') {
+    const trimmed = rawTs.trim();
+    if (/^\d+$/.test(trimmed)) {
+      return parseHardwareTimestamp(Number(trimmed), nowMs);
+    }
+    const parsedMs = Date.parse(trimmed);
+    if (!Number.isFinite(parsedMs) || parsedMs < MIN_UNIX_EPOCH_2020_SEC * 1000) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_TIMESTAMP',
+        message: 'Invalid ISO timestamp string',
+      };
+    }
+    if (parsedMs > nowMs + MAX_FUTURE_SKEW_MS) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'INVALID_TIMESTAMP',
+        message: 'Timestamp cannot be far in the future',
+      };
+    }
+    if (parsedMs < nowMs - MAX_REPLAY_AGE_MS) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'REPLAY_REJECTED',
+        message: 'Stale emergency timestamp rejected outside allowed replay window',
+      };
+    }
+    return {
+      ok: true,
+      detectedAtIso: new Date(parsedMs).toISOString(),
+      serverReceivedAtIso,
+      hardwareTimestampRaw: trimmed,
+      hardwareUptimeSec: null,
+    };
+  }
+
+  return {
+    ok: false,
+    status: 400,
+    error: 'INVALID_TIMESTAMP',
+    message: 'Unsupported timestamp field type',
+  };
+}
+
+const sharedRateLimitMap = new Map<string, { windowStartMs: number; count: number }>();
+
+function checkMemoryRateLimit(
+  map: Map<string, { windowStartMs: number; count: number }>,
+  key: string,
+  maxRequests: number,
+  nowMs: number
+): boolean {
+  const windowMs = 60_000;
+  const entry = map.get(key);
+  if (!entry || nowMs - entry.windowStartMs >= windowMs) {
+    map.set(key, { windowStartMs: nowMs, count: 1 });
+    return true;
+  }
+  if (entry.count >= maxRequests) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+async function checkPersistentRateLimit(
+  supabase: any,
+  memoryMap: Map<string, { windowStartMs: number; count: number }>,
+  scopeKey: string,
+  maxRequests: number,
+  nowMs: number
+): Promise<boolean> {
+  if (!checkMemoryRateLimit(memoryMap, scopeKey, maxRequests, nowMs)) {
+    return false;
+  }
+  try {
+    const windowCutoffIso = new Date(nowMs - 60_000).toISOString();
+    const { data: existing } = await supabase
+      .from('ingress_rate_limits')
+      .select('scope_key, window_started_at, request_count')
+      .eq('scope_key', scopeKey)
+      .maybeSingle();
+
+    const nowIso = new Date(nowMs).toISOString();
+    if (!existing || existing.window_started_at < windowCutoffIso) {
+      await supabase.from('ingress_rate_limits').upsert(
+        {
+          scope_key: scopeKey,
+          window_started_at: nowIso,
+          request_count: 1,
+          last_event_at: nowIso,
+        },
+        { onConflict: 'scope_key' }
+      );
+      return true;
+    }
+
+    if ((existing.request_count ?? 0) >= maxRequests) {
+      return false;
+    }
+
+    await supabase
+      .from('ingress_rate_limits')
+      .update({
+        request_count: (existing.request_count ?? 0) + 1,
+        last_event_at: nowIso,
+      })
+      .eq('scope_key', scopeKey);
+  } catch {
+    // Non-fatal if DB rate table unavailable; memory limit still enforced.
+  }
+  return true;
+}
+
+function getRuntimeEnv(name: string): string {
+  const denoEnv = (globalThis as any).Deno?.env;
+  if (denoEnv && typeof denoEnv.get === 'function') {
+    return denoEnv.get(name) || '';
+  }
+  return '';
+}
+
+export async function handleDeviceEmergencyIngress(
+  req: Request,
+  deps: IngressDependencies = {}
+): Promise<Response> {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'POST, OPTIONS',
-        'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-device-id, x-device-token',
-      },
-    });
+    return new Response('ok', { headers: CORS_HEADERS });
   }
 
   if (req.method !== 'POST') {
-    return new Response(JSON.stringify({ error: 'Method not allowed' }), {
-      status: 405,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return jsonResponse({ status: 'ERROR', error: 'METHOD_NOT_ALLOWED', message: 'Method not allowed' }, 405);
   }
 
+  const nowMs = deps.nowFn ? deps.nowFn() : Date.now();
+  const fetchFn = deps.fetchFn || fetch;
+  const uuidFn = deps.uuidFn || (() => globalThis.crypto.randomUUID());
+  const rateMap = deps.rateLimitMap || sharedRateLimitMap;
+  const maxPayloadBytes = deps.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
+  const deviceMaxPerMin = deps.deviceMaxPerMinute ?? DEFAULT_DEVICE_MAX_PER_MINUTE;
+  const ipMaxPerMin = deps.ipMaxPerMinute ?? DEFAULT_IP_MAX_PER_MINUTE;
+
   try {
-    const supabaseUrl = Deno.env.get('SUPABASE_URL') || '';
-    const supabaseAnonKey = Deno.env.get('SUPABASE_ANON_KEY') || '';
-    const supabaseServiceRole = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || supabaseAnonKey;
-
-    const supabase = createClient(supabaseUrl, supabaseServiceRole);
-
-    let body: DeviceEmergencyPayload;
-    try {
-      body = await req.json();
-    } catch {
-      return new Response(JSON.stringify({ error: 'Invalid JSON payload' }), {
-        status: 400,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
-    // 1. Resolve Device ID and Pairing Token
-    const deviceId = (
-      req.headers.get('x-device-id') ||
-      body.deviceId ||
-      'WSG-000001'
-    ).trim();
-
-    const deviceToken = (
-      req.headers.get('x-device-token') ||
-      body.token ||
-      ''
-    ).trim();
-
-    if (!deviceToken) {
-      return new Response(
-        JSON.stringify({
-          status: 'ERROR',
-          error: 'AUTH_FAILED',
-          message: 'Valid device pairing token required in x-device-token header or payload token field',
-        }),
-        {
-          status: 401,
-          headers: { 'Content-Type': 'application/json' },
-        }
+    // 0. Check payload size before parsing
+    const contentLengthHeader = req.headers.get('content-length');
+    if (contentLengthHeader && Number(contentLengthHeader) > maxPayloadBytes) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'PAYLOAD_TOO_LARGE', message: 'Request payload exceeds maximum allowed size' },
+        413
       );
     }
 
-    // 2. Authenticate Device Against Supabase devices Table
+    const rawText = await req.text();
+    if (new TextEncoder().encode(rawText).length > maxPayloadBytes) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'PAYLOAD_TOO_LARGE', message: 'Request payload exceeds maximum allowed size' },
+        413
+      );
+    }
+
+    let body: DeviceEmergencyPayload;
+    try {
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return jsonResponse(
+          { status: 'ERROR', error: 'MALFORMED_PAYLOAD', message: 'Payload must be a JSON object' },
+          400
+        );
+      }
+      body = parsed as DeviceEmergencyPayload;
+    } catch {
+      return jsonResponse({ status: 'ERROR', error: 'INVALID_JSON', message: 'Invalid JSON payload' }, 400);
+    }
+
+    // Validate Supabase client setup
+    let supabase = deps.supabase;
+    if (!supabase) {
+      const supabaseUrl = getRuntimeEnv('SUPABASE_URL');
+      const supabaseServiceRole = getRuntimeEnv('SUPABASE_SERVICE_ROLE_KEY');
+      if (!supabaseUrl || !supabaseServiceRole) {
+        return jsonResponse(
+          { status: 'ERROR', error: 'SERVER_MISCONFIGURED', message: 'Backend credentials not configured' },
+          500
+        );
+      }
+      supabase = createClient(supabaseUrl, supabaseServiceRole);
+    }
+
+    // Pre-auth IP rate check to slow credential brute force
+    const clientIp = (req.headers.get('x-forwarded-for') || 'unknown').split(',')[0].trim();
+    if (!checkMemoryRateLimit(rateMap, `ip:${clientIp}`, ipMaxPerMin, nowMs)) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'RATE_LIMITED', message: 'Too many requests from client address' },
+        429
+      );
+    }
+
+    // 1. Validate Device ID and Device Pairing Token
+    const deviceId = String(req.headers.get('x-device-id') || body.deviceId || '').trim();
+    if (!deviceId || !/^[A-Za-z0-9_.:-]{4,64}$/.test(deviceId)) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'INVALID_DEVICE_ID', message: 'Valid deviceId is required' },
+        400
+      );
+    }
+
+    const deviceToken = String(req.headers.get('x-device-token') || body.token || '').trim();
+    if (!deviceToken || deviceToken.length < 16 || deviceToken.length > 256) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'AUTH_FAILED', message: 'Valid device pairing token is required' },
+        401
+      );
+    }
+
+    if (
+      body.stillness_seconds !== undefined &&
+      (typeof body.stillness_seconds !== 'number' ||
+        !Number.isFinite(body.stillness_seconds) ||
+        body.stillness_seconds < 0 ||
+        body.stillness_seconds > 86_400)
+    ) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'MALFORMED_PAYLOAD', message: 'Invalid stillness_seconds value' },
+        400
+      );
+    }
+
+    if (
+      (body.location_lat !== undefined &&
+        (typeof body.location_lat !== 'number' || body.location_lat < -90 || body.location_lat > 90)) ||
+      (body.location_lng !== undefined &&
+        (typeof body.location_lng !== 'number' || body.location_lng < -180 || body.location_lng > 180))
+    ) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'MALFORMED_PAYLOAD', message: 'Invalid location coordinates' },
+        400
+      );
+    }
+
+    // 2. Authenticate Device Against public.devices + public.device_secrets (never accept NULL secrets)
     const { data: devRecord, error: devErr } = await supabase
       .from('devices')
-      .select('id, owner_user_id, device_token, device_name, name, room')
+      .select('id, owner_user_id, device_name, name, room')
       .eq('id', deviceId)
       .maybeSingle();
 
     if (devErr || !devRecord) {
-      // Check canonical alias 'WSG-000001'
-      const { data: aliasRecord } = await supabase
-        .from('devices')
-        .select('id, owner_user_id, device_token, device_name, name, room')
-        .eq('id', 'WSG-000001')
-        .maybeSingle();
-
-      if (!aliasRecord || aliasRecord.device_token !== deviceToken) {
-        return new Response(
-          JSON.stringify({
-            status: 'ERROR',
-            error: 'AUTH_FAILED',
-            message: 'Device authentication failed: Device ID not found or pairing token mismatch',
-          }),
-          {
-            status: 401,
-            headers: { 'Content-Type': 'application/json' },
-          }
-        );
-      }
-    } else if (devRecord.device_token && devRecord.device_token.trim() !== deviceToken) {
-      return new Response(
-        JSON.stringify({
-          status: 'ERROR',
-          error: 'AUTH_FAILED',
-          message: 'Device authentication failed: Invalid device pairing token',
-        }),
-        {
-          status: 401,
-          headers: { 'Content-Type': 'application/json' },
-        }
+      return jsonResponse(
+        { status: 'ERROR', error: 'AUTH_FAILED', message: 'Device authentication failed' },
+        401
       );
     }
 
-    const effectiveOwnerId = devRecord?.owner_user_id;
-    const effectiveDeviceName =
-      devRecord?.device_name ||
-      devRecord?.name ||
-      body.deviceName ||
-      `WSG-01 (${deviceId})`;
-    const effectiveRoom = devRecord?.room || 'Washroom';
-
-    // 3. Normalize Event ID for BLE & Cloud Deduplication
-    const eventId = String(
-      body.eventId ||
-      body.id ||
-      `emg_${deviceId}_${Date.now()}`
-    );
-
-    const isTest = Boolean(
-      body.is_test ||
-      body.event === 'TEST_EMERGENCY' ||
-      body.trigger === 'APP_TEST' ||
-      body.trigger === 'TEST'
-    );
-
-    const trigger = body.trigger || (isTest ? 'APP_TEST' : (body.source || 'HARDWARE_RADAR'));
-    const severity = body.severity || 'CRITICAL';
-    const timestampStr = typeof body.timestamp === 'number'
-      ? new Date(body.timestamp * 1000).toISOString()
-      : (body.timestamp || new Date().toISOString());
-
-    // 4. Store Event in emergency_events Table
-    const eventRow = {
-      id: eventId,
-      device_id: deviceId,
-      owner_user_id: effectiveOwnerId,
-      trigger: trigger,
-      status: 'active',
-      is_test: isTest,
-      detected_at: timestampStr,
-      created_at: new Date().toISOString(),
-      metadata: {
-        source: body.source || 'ESP32_WIFI',
-        severity: severity,
-        room: effectiveRoom,
-        deviceName: effectiveDeviceName,
-        stillness_seconds: body.stillness_seconds,
-        via_ingress: true,
-      },
-    };
-
-    const { error: insertErr } = await supabase
-      .from('emergency_events')
-      .upsert(eventRow, { onConflict: 'id' });
-
-    if (insertErr) {
-      console.warn('[Ingress] Warning on emergency_events upsert:', insertErr);
+    if (!devRecord.owner_user_id) {
+      return jsonResponse(
+        {
+          status: 'ERROR',
+          error: 'DEVICE_UNCLAIMED',
+          message: 'Device is unclaimed and cannot submit emergencies until paired to an owner account',
+        },
+        403
+      );
     }
 
-    // Also update emergencies table for legacy mobile dashboards
-    try {
-      await supabase.from('emergencies').upsert({
+    const { data: secretRecord, error: secretErr } = await supabase
+      .from('device_secrets')
+      .select('device_id, owner_user_id, token_sha256, device_token')
+      .eq('device_id', deviceId)
+      .maybeSingle();
+
+    if (secretErr || !secretRecord) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'AUTH_FAILED', message: 'Device credentials not provisioned' },
+        401
+      );
+    }
+
+    if (secretRecord.owner_user_id !== devRecord.owner_user_id) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'AUTH_FAILED', message: 'Device ownership state mismatch' },
+        403
+      );
+    }
+
+    const presentedHash = await sha256Hex(deviceToken);
+    const storedHash = String(secretRecord.token_sha256 || '').trim().toLowerCase();
+    const storedRaw = String(secretRecord.device_token || '').trim();
+
+    const hashMatches = Boolean(storedHash && timingSafeEqual(presentedHash, storedHash));
+    const rawMatches = Boolean(!storedHash && storedRaw && timingSafeEqual(deviceToken, storedRaw));
+
+    if (!hashMatches && !rawMatches) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'AUTH_FAILED', message: 'Device authentication failed' },
+        401
+      );
+    }
+
+    // Authenticated device rate limiting (allows distinct concurrent emergencies within reasonable threshold)
+    const withinDeviceRate = await checkPersistentRateLimit(
+      supabase,
+      rateMap,
+      `dev:${deviceId}`,
+      deviceMaxPerMin,
+      nowMs
+    );
+    if (!withinDeviceRate) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'RATE_LIMITED', message: 'Device emergency ingress rate limit exceeded' },
+        429
+      );
+    }
+
+    const effectiveOwnerId: string = devRecord.owner_user_id;
+    const effectiveDeviceName = String(
+      devRecord.device_name || devRecord.name || body.deviceName || `WSG-01 (${deviceId})`
+    ).slice(0, 100);
+    const effectiveRoom = String(devRecord.room || 'Washroom').slice(0, 80);
+
+    // 3. Determine Hardware Event Identity vs Internal UUID
+    const rawExternalId = String(
+      body.eventId || body.id || req.headers.get('x-idempotency-key') || ''
+    ).trim();
+
+    if (rawExternalId.length > 128) {
+      return jsonResponse(
+        { status: 'ERROR', error: 'MALFORMED_PAYLOAD', message: 'eventId exceeds maximum length of 128 characters' },
+        400
+      );
+    }
+
+    const externalEventId = rawExternalId || `${deviceId}-${nowMs}-${uuidFn().slice(0, 8)}`;
+
+    // Check database-level idempotency / duplicate before timestamp rejection on retries of known events
+    const { data: existingEvent } = await supabase
+      .from('emergency_events')
+      .select('id, external_event_id, status, detected_at, is_test')
+      .eq('device_id', deviceId)
+      .eq('external_event_id', externalEventId)
+      .maybeSingle();
+
+    if (existingEvent) {
+      return jsonResponse(
+        {
+          status: 'OK',
+          success: true,
+          duplicate: true,
+          eventId: existingEvent.id,
+          externalEventId: existingEvent.external_event_id || externalEventId,
+          deviceId,
+          delivered: true,
+          pushDispatched: false,
+          recipientsCount: 0,
+          timestamp: existingEvent.detected_at || new Date(nowMs).toISOString(),
+        },
+        200
+      );
+    }
+
+    // Parse & validate timestamp / replay window
+    const tsResult = parseHardwareTimestamp(body.timestamp, nowMs);
+    if (!tsResult.ok) {
+      return jsonResponse(
+        { status: 'ERROR', error: tsResult.error, message: tsResult.message },
+        tsResult.status
+      );
+    }
+
+    // Replay nonce check when explicit nonce header/field is provided without matching event row
+    if (body.nonce) {
+      const cleanNonce = String(body.nonce).trim();
+      if (!cleanNonce || cleanNonce.length > 128) {
+        return jsonResponse(
+          { status: 'ERROR', error: 'MALFORMED_PAYLOAD', message: 'Invalid replay nonce' },
+          400
+        );
+      }
+      const { data: seenNonce } = await supabase
+        .from('ingress_replay_cache')
+        .select('event_key')
+        .eq('device_id', deviceId)
+        .eq('event_key', `nonce:${cleanNonce}`)
+        .maybeSingle();
+
+      if (seenNonce) {
+        return jsonResponse(
+          { status: 'ERROR', error: 'REPLAY_REJECTED', message: 'Duplicate request nonce rejected' },
+          409
+        );
+      }
+      await supabase.from('ingress_replay_cache').insert({
         device_id: deviceId,
-        user_id: effectiveOwnerId,
-        status: 'ACTIVE',
-        trigger_type: trigger,
-        detected_at: timestampStr,
-        created_at: new Date().toISOString(),
+        event_key: `nonce:${cleanNonce}`,
+        received_at: tsResult.serverReceivedAtIso,
+        expires_at: new Date(nowMs + 24 * 3600 * 1000).toISOString(),
       });
-    } catch {}
+    }
 
-    // 5. Query Active Push Tokens for Owner and Authorized Caregivers
-    let targetTokens: { push_token: string; user_id?: string; isOwner: boolean }[] = [];
+    const isTest = Boolean(
+      body.is_test === true ||
+        body.isTest === true ||
+        body.event === 'TEST_EMERGENCY' ||
+        body.trigger === 'APP_TEST' ||
+        body.trigger === 'TEST' ||
+        body.source === 'test'
+    );
 
-    if (effectiveOwnerId) {
-      // Owner push tokens
-      const { data: ownerDevs } = await supabase
-        .from('notification_devices')
-        .select('push_token, user_id')
-        .eq('user_id', effectiveOwnerId)
-        .eq('is_active', true);
+    const trigger = String(
+      body.trigger || (isTest ? 'APP_TEST' : body.event || body.source || 'HARDWARE_RADAR')
+    ).slice(0, 64);
+    const severity = normalizeSeverity(body.severity);
+    const source = normalizeSource(body.source, trigger, isTest);
+    const internalEventUuid = uuidFn();
 
-      (ownerDevs || []).forEach((t: any) => {
-        if (t?.push_token) targetTokens.push({ push_token: t.push_token, user_id: t.user_id, isOwner: true });
-      });
+    // 4. Persist Event Idempotently in public.emergency_events (strictly valid schema columns)
+    const eventRow = {
+      id: internalEventUuid,
+      owner_user_id: effectiveOwnerId,
+      device_id: deviceId,
+      external_event_id: externalEventId,
+      event_type: isTest ? 'test_emergency' : 'emergency',
+      severity,
+      status: 'active',
+      detected_at: tsResult.detectedAtIso,
+      server_received_at: tsResult.serverReceivedAtIso,
+      hardware_timestamp_raw: tsResult.hardwareTimestampRaw,
+      hardware_uptime_sec: tsResult.hardwareUptimeSec,
+      source,
+      trigger,
+      is_test: isTest,
+      location_lat: body.location_lat ?? null,
+      location_lng: body.location_lng ?? null,
+      location_shared: Boolean(body.location_shared),
+      metadata: {
+        deviceName: effectiveDeviceName,
+        room: effectiveRoom,
+        stillness_seconds: body.stillness_seconds ?? null,
+        external_event_id: externalEventId,
+        hardware_uptime_sec: tsResult.hardwareUptimeSec,
+        server_received_at: tsResult.serverReceivedAtIso,
+        is_test: isTest,
+        via_ingress: true,
+      },
+      created_at: tsResult.serverReceivedAtIso,
+      updated_at: tsResult.serverReceivedAtIso,
+    };
 
-      // Authorized trusted contacts (caregivers & family members)
+    const { error: insertErr } = await supabase.from('emergency_events').insert(eventRow);
+
+    if (insertErr) {
+      // Handle race condition where two identical requests arrived concurrently (SQLSTATE 23505)
+      const isUniqueViolation =
+        insertErr.code === '23505' ||
+        String(insertErr.message || '').toLowerCase().includes('duplicate') ||
+        String(insertErr.message || '').toLowerCase().includes('unique');
+
+      if (isUniqueViolation) {
+        const { data: winner } = await supabase
+          .from('emergency_events')
+          .select('id, external_event_id, detected_at')
+          .eq('device_id', deviceId)
+          .eq('external_event_id', externalEventId)
+          .maybeSingle();
+
+        return jsonResponse(
+          {
+            status: 'OK',
+            success: true,
+            duplicate: true,
+            eventId: winner?.id || internalEventUuid,
+            externalEventId: winner?.external_event_id || externalEventId,
+            deviceId,
+            delivered: true,
+            pushDispatched: false,
+            recipientsCount: 0,
+            timestamp: winner?.detected_at || tsResult.detectedAtIso,
+          },
+          200
+        );
+      }
+
+      console.error('[Ingress] Failed to persist emergency_events:', insertErr.code || insertErr.message);
+      return jsonResponse(
+        {
+          status: 'ERROR',
+          error: 'PERSISTENCE_FAILED',
+          message: 'Could not store emergency event',
+        },
+        500
+      );
+    }
+
+    // Legacy mirror write using strictly valid columns of public.emergencies
+    try {
+      await supabase.from('emergencies').upsert(
+        {
+          device_id: deviceId,
+          owner_user_id: effectiveOwnerId,
+          external_event_id: externalEventId,
+          emergency_event_uuid: internalEventUuid,
+          trigger,
+          status: 'ACTIVE',
+          is_test: isTest,
+          resolved: false,
+          event_time: tsResult.detectedAtIso,
+          hardware_uptime_sec: tsResult.hardwareUptimeSec,
+          created_at: tsResult.serverReceivedAtIso,
+        },
+        { onConflict: 'device_id,external_event_id' }
+      );
+    } catch {
+      // Non-fatal mirror; canonical record is emergency_events
+    }
+
+    // 5. Resolve Authorized Recipients (Owner always when enabled; Caregivers ONLY for non-test events)
+    const { data: ownerSettings } = await supabase
+      .from('emergency_settings')
+      .select('notify_owner')
+      .eq('user_id', effectiveOwnerId)
+      .maybeSingle();
+
+    const notifyOwner = ownerSettings?.notify_owner ?? true;
+    const allowedUserRoles = new Map<string, boolean>(); // userId -> isOwner
+    if (notifyOwner) {
+      allowedUserRoles.set(effectiveOwnerId, true);
+    }
+
+    if (!isTest) {
+      // Modern caregivers: emergency_contacts(is_enabled=true) + trusted_contact_users(status='active')
       const { data: contacts } = await supabase
         .from('emergency_contacts')
         .select('id')
@@ -229,50 +759,78 @@ serve(async (req: Request) => {
           .in('contact_id', contactIds)
           .eq('status', 'active');
 
-        const contactUserIds = (linkedUsers || []).map((l: any) => l.contact_user_id).filter(Boolean);
+        for (const l of linkedUsers || []) {
+          if (l?.contact_user_id && !allowedUserRoles.has(l.contact_user_id)) {
+            allowedUserRoles.set(l.contact_user_id, false);
+          }
+        }
+      }
 
-        if (contactUserIds.length > 0) {
-          const { data: contactDevs } = await supabase
-            .from('notification_devices')
-            .select('push_token, user_id')
-            .in('user_id', contactUserIds)
-            .eq('is_active', true);
+      // Legacy caregivers: trusted_contacts(status='accepted', owner_user_id=effectiveOwnerId)
+      const { data: legacyContacts } = await supabase
+        .from('trusted_contacts')
+        .select('contact_user_id')
+        .eq('device_id', deviceId)
+        .eq('owner_user_id', effectiveOwnerId)
+        .eq('status', 'accepted');
 
-          (contactDevs || []).forEach((t: any) => {
-            if (t?.push_token) targetTokens.push({ push_token: t.push_token, user_id: t.user_id, isOwner: false });
+      for (const c of legacyContacts || []) {
+        if (c?.contact_user_id && !allowedUserRoles.has(c.contact_user_id)) {
+          allowedUserRoles.set(c.contact_user_id, false);
+        }
+      }
+    }
+
+    const authorizedUserIds = Array.from(allowedUserRoles.keys());
+    const uniqueTokensMap = new Map<string, { push_token: string; user_id: string; isOwner: boolean }>();
+
+    if (authorizedUserIds.length > 0) {
+      const { data: notifDevs } = await supabase
+        .from('notification_devices')
+        .select('push_token, user_id')
+        .in('user_id', authorizedUserIds)
+        .eq('is_active', true);
+
+      for (const t of notifDevs || []) {
+        if (t?.push_token && t?.user_id && !uniqueTokensMap.has(t.push_token)) {
+          uniqueTokensMap.set(t.push_token, {
+            push_token: t.push_token,
+            user_id: t.user_id,
+            isOwner: allowedUserRoles.get(t.user_id) ?? false,
+          });
+        }
+      }
+
+      // Scoped device_push_tokens fallback ONLY for currently authorized users of this owner/device
+      const { data: legacyDevTokens } = await supabase
+        .from('device_push_tokens')
+        .select('push_token, user_id')
+        .eq('device_id', deviceId)
+        .eq('active', true)
+        .in('user_id', authorizedUserIds);
+
+      for (const t of legacyDevTokens || []) {
+        if (t?.push_token && t?.user_id && !uniqueTokensMap.has(t.push_token)) {
+          uniqueTokensMap.set(t.push_token, {
+            push_token: t.push_token,
+            user_id: t.user_id,
+            isOwner: allowedUserRoles.get(t.user_id) ?? false,
           });
         }
       }
     }
 
-    // Also include tokens linked to device directly in device_push_tokens
-    const { data: legacyDevTokens } = await supabase
-      .from('device_push_tokens')
-      .select('push_token, user_id')
-      .eq('device_id', deviceId)
-      .eq('active', true);
-
-    (legacyDevTokens || []).forEach((t: any) => {
-      if (t?.push_token && !targetTokens.some((existing) => existing.push_token === t.push_token)) {
-        targetTokens.push({ push_token: t.push_token, user_id: t.user_id, isOwner: true });
-      }
-    });
-
-    // Deduplicate tokens
-    const uniqueTokensMap = new Map<string, any>();
-    targetTokens.forEach((item) => uniqueTokensMap.set(item.push_token, item));
     const uniqueRecipients = Array.from(uniqueTokensMap.values());
 
-    // 6. Build and Dispatch High-Priority Expo Push Notifications
-    const pushMessages = [];
+    // 6. Build and Dispatch High-Priority Expo Push Notifications (consistent channelId: emergency_alerts_v2)
     const notifTitle = isTest
-      ? '🚨 TEST EMERGENCY ALERT'
-      : '🚨 EMERGENCY: WASHROOM SAFETY ALERT';
-
+      ? 'TEST EMERGENCY ALERT'
+      : 'EMERGENCY: WASHROOM SAFETY ALERT';
     const notifBody = isTest
       ? `[TEST MODE] Safety verification from ${effectiveDeviceName} (${effectiveRoom}). Tap to open alarm.`
       : `Critical safety event on ${effectiveDeviceName} (${effectiveRoom}). Trigger: ${trigger}. Tap to respond.`;
 
+    const pushMessages = [];
     for (const recipient of uniqueRecipients) {
       if (
         recipient.push_token.startsWith('ExponentPushToken[') ||
@@ -282,7 +840,7 @@ serve(async (req: Request) => {
           to: recipient.push_token,
           title: notifTitle,
           body: notifBody,
-          sound: 'emergency_siren.wav',
+          sound: isTest ? 'default' : 'emergency_siren.wav',
           priority: 'high',
           channelId: 'emergency_alerts_v2',
           categoryIdentifier: 'emergency',
@@ -290,96 +848,105 @@ serve(async (req: Request) => {
           interruptionLevel: 'time-sensitive',
           data: {
             type: 'WSG01_EMERGENCY',
-            eventId: eventId,
-            deviceId: deviceId,
+            eventId: internalEventUuid,
+            externalEventId,
+            deviceId,
             deviceName: effectiveDeviceName,
-            trigger: trigger,
-            severity: severity,
-            timestamp: timestampStr,
+            trigger,
+            severity,
+            timestamp: tsResult.detectedAtIso,
             status: 'ACTIVE',
             isTestAlert: isTest,
+            isTest,
             room: effectiveRoom,
             locationLabel: effectiveRoom,
             _aps: {
               'interruption-level': 'time-sensitive',
-              sound: {
-                critical: 1,
-                name: 'emergency_siren.wav',
-                volume: 1.0,
-              },
+              sound: isTest
+                ? 'default'
+                : {
+                    critical: 1,
+                    name: 'emergency_siren.wav',
+                    volume: 1.0,
+                  },
             },
-          },
-        });
-      }
-    }
           },
         });
       }
     }
 
     let pushSuccess = false;
-    let pushResult: any = null;
-
+    let providerMessageId: string | undefined;
     if (pushMessages.length > 0) {
       try {
-        const pushRes = await fetch('https://exp.host/--/api/v2/push/send', {
+        const pushRes = await fetchFn('https://exp.host/--/api/v2/push/send', {
           method: 'POST',
           headers: {
-            'Accept': 'application/json',
+            Accept: 'application/json',
             'Accept-Encoding': 'gzip, deflate',
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(pushMessages),
         });
-        pushResult = await pushRes.json();
+        const pushResult = await pushRes.json();
         pushSuccess = pushRes.ok;
-        console.log(`[Ingress] Dispatched ${pushMessages.length} emergency push notification(s)`);
-      } catch (pushErr) {
-        console.error('[Ingress] Push dispatch network error:', pushErr);
+        providerMessageId = pushResult?.data?.[0]?.id;
+        console.log(`[Ingress] Event ${internalEventUuid} dispatched ${pushMessages.length} notification(s)`);
+      } catch (pushErr: any) {
+        console.error('[Ingress] Push dispatch network error:', pushErr?.message || 'network_error');
       }
     }
 
-    // 7. Log Notifications in emergency_notifications Table
-    try {
+    // 7. Audit Notifications in emergency_notifications Table using internal UUID
+    if (isValidUuid(internalEventUuid)) {
+      const seenNotifUsers = new Set<string>();
       for (const r of uniqueRecipients) {
-        if (r.user_id) {
-          await supabase.from('emergency_notifications').insert({
-            emergency_event_id: eventId,
-            recipient_user_id: r.user_id,
-            notification_type: 'push',
-            status: pushSuccess ? 'delivered' : 'failed',
-            sent_at: new Date().toISOString(),
-            delivered_at: pushSuccess ? new Date().toISOString() : undefined,
-          });
+        if (r.user_id && !seenNotifUsers.has(r.user_id)) {
+          seenNotifUsers.add(r.user_id);
+          try {
+            await supabase.from('emergency_notifications').insert({
+              emergency_event_id: internalEventUuid,
+              recipient_user_id: r.user_id,
+              notification_type: 'push',
+              status: pushSuccess ? 'delivered' : 'failed',
+              provider_message_id: providerMessageId,
+              sent_at: tsResult.serverReceivedAtIso,
+              delivered_at: pushSuccess ? tsResult.serverReceivedAtIso : undefined,
+              failed_at: !pushSuccess ? tsResult.serverReceivedAtIso : undefined,
+            });
+          } catch {}
         }
       }
-    } catch {}
+    }
 
-    // 8. Return Authenticated Success Confirmation to ESP32
-    return new Response(
-      JSON.stringify({
+    // 8. Return Authenticated Confirmation Without Sensitive Credentials
+    return jsonResponse(
+      {
         status: 'OK',
         success: true,
-        eventId: eventId,
-        deviceId: deviceId,
+        duplicate: false,
+        eventId: internalEventUuid,
+        externalEventId,
+        deviceId,
+        isTest,
+        caregiverEscalationSuppressed: isTest,
         delivered: true,
         pushDispatched: pushSuccess,
         recipientsCount: uniqueRecipients.length,
-        timestamp: new Date().toISOString(),
-      }),
-      {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      }
+        timestamp: tsResult.detectedAtIso,
+        serverReceivedAt: tsResult.serverReceivedAtIso,
+      },
+      200
     );
   } catch (err: any) {
-    console.error('[Ingress] Server error:', err);
-    return new Response(
-      JSON.stringify({ status: 'ERROR', error: 'SERVER_ERROR', message: err.message || 'Server error' }),
-      {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
-      }
+    console.error('[Ingress] Unexpected internal error:', err?.message || 'internal_error');
+    return jsonResponse(
+      { status: 'ERROR', error: 'SERVER_ERROR', message: 'Internal server error processing emergency ingress' },
+      500
     );
   }
-});
+}
+
+if (typeof (globalThis as any).Deno !== 'undefined') {
+  serve((req: Request) => handleDeviceEmergencyIngress(req));
+}

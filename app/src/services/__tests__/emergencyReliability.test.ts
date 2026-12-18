@@ -199,7 +199,7 @@ describe('Dependable Emergency Pipeline Tests', () => {
           acknowledged_by: 'usr-caregiver-123',
         })
       );
-      expect(mockEq).toHaveBeenCalledWith('id', testEventId);
+      expect(mockEq).toHaveBeenCalledWith('external_event_id', testEventId);
 
       // 4. Legacy emergencies table updated
       expect(mockFrom).toHaveBeenCalledWith('emergencies');

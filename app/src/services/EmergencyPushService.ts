@@ -228,30 +228,32 @@ class EmergencyPushServiceClass {
         }
       }
 
-      // Backward compatible upsert into device_push_tokens table
-      try {
-        const { error } = await supabase
-          .from('device_push_tokens')
-          .upsert(
-            {
-              device_id: deviceId,
-              push_token: token,
-              platform: Platform.OS,
-              provider: 'expo',
-              user_id: userId,
-              active: true,
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: 'device_id,push_token' }
-          );
+      // Backward compatible upsert into device_push_tokens table (only when user is authenticated)
+      if (userId) {
+        try {
+          const { error } = await supabase
+            .from('device_push_tokens')
+            .upsert(
+              {
+                device_id: deviceId,
+                push_token: token,
+                platform: Platform.OS,
+                provider: 'expo',
+                user_id: userId,
+                active: true,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'device_id,push_token' }
+            );
 
-        if (error) {
-          console.warn('[EmergencyPushService] Error saving push token to Supabase:', error);
-        } else {
-          console.log(`[EmergencyPushService] Push token registered: ${token.slice(0, 20)}...`);
+          if (error) {
+            console.warn('[EmergencyPushService] Error saving push token to Supabase:', error.message);
+          } else {
+            console.log('[EmergencyPushService] Push token registered for authenticated user.');
+          }
+        } catch (dbErr) {
+          console.warn('[EmergencyPushService] Database error saving push token:', dbErr);
         }
-      } catch (dbErr) {
-        console.warn('[EmergencyPushService] Database error saving push token:', dbErr);
       }
 
       return token;

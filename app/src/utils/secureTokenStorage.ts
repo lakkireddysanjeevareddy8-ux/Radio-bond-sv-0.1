@@ -60,19 +60,22 @@ export const SecureTokenStorage = {
       }
     }
 
-    // Cloud pairing recovery backup: sync token to owner's device record in Supabase
+    // Cloud pairing recovery backup: sync token through isolated owner-only RPC (never public devices column)
     if (syncToCloud) {
       try {
         const { data: { user } } = await supabase.auth.getUser();
         if (user) {
-          await supabase
-            .from('devices')
-            .update({ device_token: cleanToken })
-            .eq('id', deviceId)
-            .eq('owner_user_id', user.id);
+          const { error: rpcError } = await supabase.rpc('upsert_device_secret', {
+            p_device_id: deviceId,
+            p_raw_token: cleanToken,
+            p_claim_proof: aliases?.[0] || deviceId,
+          });
+          if (rpcError) {
+            logger.warn('SECURE_STORE', `Could not sync device credential to vault for ${deviceId}: ${rpcError.message}`);
+          }
         }
-      } catch {
-        // Non-blocking background sync
+      } catch (syncErr: any) {
+        logger.warn('SECURE_STORE', `Device credential vault sync skipped/offline: ${syncErr?.message || 'error'}`);
       }
     }
   },
@@ -125,32 +128,39 @@ export const SecureTokenStorage = {
       }
     }
 
-    // Attempt cloud pairing recovery if authenticated owner has this device registered
+    // Attempt cloud pairing recovery ONLY via owner-verified RPC (caregivers & unclaimed access denied server-side)
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        // Query by any candidate ID in user's registered devices
-        const { data: devRows } = await supabase
-          .from('devices')
-          .select('id, device_token')
-          .in('id', candidateIds)
-          .eq('owner_user_id', user.id);
-
-        const matchedRow = devRows?.find((r: any) => r?.device_token && r.device_token.trim().length > 0);
-        if (matchedRow?.device_token) {
-          const recovered = matchedRow.device_token.trim();
-          await this.saveDeviceToken(deviceId, recovered, fallbackIds?.filter(Boolean) as string[], false);
-          logger.info('SECURE_STORE', `Recovered pairing token from cloud for device: ${deviceId}`, {
-            deviceId,
-            matchedRecordId: matchedRow.id,
-            tokenPresent: true,
-            tokenLength: recovered.length,
+        for (const candidateId of candidateIds) {
+          const { data: recoveredRaw, error: rpcErr } = await supabase.rpc('get_owner_device_secret', {
+            p_device_id: candidateId,
           });
-          return recovered;
+
+          if (rpcErr) {
+            const msg = String(rpcErr.message || '');
+            if (msg.includes('FORBIDDEN') || msg.includes('UNAUTHORIZED')) {
+              logger.warn('SECURE_STORE', `Credential recovery blocked by server authorization for ${candidateId}`);
+              break;
+            }
+            continue;
+          }
+
+          if (typeof recoveredRaw === 'string' && recoveredRaw.trim().length > 0) {
+            const recovered = recoveredRaw.trim();
+            await this.saveDeviceToken(deviceId, recovered, fallbackIds?.filter(Boolean) as string[], false);
+            logger.info('SECURE_STORE', `Recovered pairing token from owner vault for device: ${deviceId}`, {
+              deviceId,
+              matchedRecordId: candidateId,
+              tokenPresent: true,
+              tokenLength: recovered.length,
+            });
+            return recovered;
+          }
         }
       }
-    } catch {
-      // Non-blocking recovery attempt
+    } catch (recErr: any) {
+      logger.warn('SECURE_STORE', `Cloud credential recovery failed cleanly for ${deviceId}: ${recErr?.message || 'error'}`);
     }
 
     logger.info('SECURE_STORE', `No pairing token found for ${deviceId}`, {
@@ -198,21 +208,23 @@ export const SecureTokenStorage = {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return 0;
 
-      const { data: ownedDevices, error } = await supabase
-        .from('devices')
-        .select('id, device_token')
-        .eq('owner_user_id', user.id);
+      const { data: ownedSecrets, error } = await supabase.rpc('get_owner_device_secrets');
 
-      if (error || !ownedDevices || ownedDevices.length === 0) return 0;
+      if (error) {
+        logger.warn('SECURE_STORE', `Owner device token sync blocked or failed: ${error.message}`);
+        return 0;
+      }
+
+      if (!ownedSecrets || !Array.isArray(ownedSecrets) || ownedSecrets.length === 0) return 0;
 
       let restoredCount = 0;
-      for (const dev of ownedDevices) {
-        if (dev.id && dev.device_token && dev.device_token.trim().length > 0) {
-          await this.saveDeviceToken(dev.id, dev.device_token.trim(), undefined, false);
+      for (const dev of ownedSecrets) {
+        if (dev.device_id && dev.device_token && String(dev.device_token).trim().length > 0) {
+          await this.saveDeviceToken(dev.device_id, String(dev.device_token).trim(), undefined, false);
           restoredCount++;
         }
       }
-      logger.info('SECURE_STORE', `Synced ${restoredCount} device pairing tokens from owner account`);
+      logger.info('SECURE_STORE', `Synced ${restoredCount} device pairing tokens from owner vault`);
       return restoredCount;
     } catch (err: any) {
       logger.warn('SECURE_STORE', `Could not sync owner device tokens: ${err?.message}`);

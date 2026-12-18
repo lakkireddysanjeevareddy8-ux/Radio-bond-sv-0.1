@@ -231,28 +231,24 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
         return { success: false, error: 'Only the authorized primary owner can transfer device ownership.' };
       }
 
-      // Record ownership transfer request / invitation in contact_invitations
-      const transferToken = `wsg_xfer_${Date.now()}_${Math.random().toString(36).substring(2, 10)}`;
-      const { error: invErr } = await supabase
-        .from('contact_invitations')
-        .insert({
-          owner_user_id: user.id,
-          invite_token: transferToken,
-          status: 'pending',
-          expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
-        });
+      // Execute atomic server-side ownership & secret vault transfer via RPC
+      const { error: rpcErr } = await supabase.rpc('transfer_device_ownership', {
+        p_device_id: deviceId,
+        p_new_owner_email: cleanEmail,
+      });
 
-      if (invErr) {
-        console.warn('[useDeviceStore] Transfer invitation note:', invErr.message);
+      if (rpcErr) {
+        return { success: false, error: rpcErr.message || 'Ownership transfer failed.' };
       }
 
-      // Demote current user's local role to caregiver viewer after transfer initiation
+      // Remove current user's local device pairing token cleanly after ownership transfer
+      try {
+        await SecureTokenStorage.removeDeviceToken(deviceId);
+      } catch {}
+
+      // Remove transferred device from current user's owned list locally
       set((state) => {
-        const updated = state.devices.map((d) =>
-          d.deviceId === deviceId
-            ? { ...d, userRole: 'SHARED_VIEWER' as UserDeviceRole, isShared: true }
-            : d
-        );
+        const updated = state.devices.filter((d) => d.deviceId !== deviceId);
         persistDevices(updated);
         return { devices: updated };
       });

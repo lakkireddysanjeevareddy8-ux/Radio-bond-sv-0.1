@@ -41,15 +41,27 @@ export const FalseAlarmFeedbackModal: React.FC<FalseAlarmFeedbackModalProps> = (
     const submittedAt = new Date().toISOString();
 
     try {
-      // 1. Update Supabase emergency record
-      await supabase
-        .from('emergencies')
-        .update({
-          feedback_status: status,
-          feedback_notes: notes.trim() || null,
-          feedback_submitted_at: submittedAt,
-        })
-        .or(`id.eq.${eventId},event_time.not.is.null`);
+      // 1. Update exact Supabase emergency record (never use broad event_time.not.is.null filters)
+      const cleanId = String(eventId || '').trim();
+      if (cleanId) {
+        const numId = Number(cleanId);
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cleanId);
+        const updateQuery = supabase
+          .from('emergencies')
+          .update({
+            feedback_status: status,
+            feedback_notes: notes.trim() || null,
+            feedback_submitted_at: submittedAt,
+          });
+
+        if (!isNaN(numId) && Number.isInteger(numId) && numId > 0) {
+          await updateQuery.eq('id', numId);
+        } else if (isUuid) {
+          await updateQuery.eq('emergency_event_uuid', cleanId);
+        } else {
+          await updateQuery.eq('external_event_id', cleanId);
+        }
+      }
 
       // 2. Update local feedback stats for threshold tuning recommendations
       const feedbackKey = `wsg_feedback_${deviceId}`;

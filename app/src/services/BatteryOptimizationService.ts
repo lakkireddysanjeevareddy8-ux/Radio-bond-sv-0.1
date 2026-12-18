@@ -44,21 +44,14 @@ class BatteryOptimizationServiceClass {
     if (Platform.OS !== 'android') return;
     logger.info('BATTERY_OPT', 'Opening Android battery optimization settings');
     try {
-      // 1. Direct package exemption prompt (Android 6+)
-      await Linking.sendIntent('android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', [
-        { key: 'package', value: 'package:com.sanjuamazing.app' },
-      ]);
+      // Open Android's system Battery Optimization settings list (Play-compliant and reliable with Linking.sendIntent)
+      await Linking.sendIntent('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS');
     } catch {
       try {
-        // 2. Fallback to system battery optimization list
-        await Linking.sendIntent('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS');
-      } catch (e) {
-        try {
-          // 3. Fallback to application details settings
-          await Linking.openSettings();
-        } catch (err) {
-          logger.error('BATTERY_OPT', 'Could not open settings', err);
-        }
+        // Fallback to application details settings
+        await Linking.openSettings();
+      } catch (err) {
+        logger.error('BATTERY_OPT', 'Could not open settings', err);
       }
     }
   }
