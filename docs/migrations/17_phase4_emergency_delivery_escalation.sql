@@ -16,7 +16,7 @@ DECLARE
     v_uid UUID := auth.uid();
     v_role TEXT := COALESCE(NULLIF(current_setting('role', true), ''), 'none');
     v_is_service_role BOOLEAN := (v_role = 'service_role');
-    v_is_superuser_session BOOLEAN := (v_role IN ('none', 'postgres', 'supabase_admin') AND v_uid IS NULL);
+    v_is_superuser_session BOOLEAN := (v_role IN ('none', 'postgres', 'supabase_admin'));
     v_is_owner BOOLEAN := (v_uid IS NOT NULL AND v_uid = OLD.owner_user_id);
 BEGIN
     -- SECURITY DEFINER triggers always have current_user = function owner (postgres),
