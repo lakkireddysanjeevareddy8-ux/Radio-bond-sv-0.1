@@ -1,6 +1,24 @@
-const { withAndroidManifest, withDangerousMod, withMainApplication } = require('@expo/config-plugins');
+const { withAndroidManifest, withDangerousMod, withMainApplication, withAppBuildGradle } = require('@expo/config-plugins');
 const fs = require('fs');
 const path = require('path');
+
+/**
+ * Idempotently configures React Native Android debug APK to bundle JS assets offline
+ * (debuggableVariants = []) so standalone demo APKs run without Metro or a laptop.
+ */
+function enableStandaloneDemoBundle(contents) {
+  if (!contents || typeof contents !== 'string') return contents;
+  if (/^\s*debuggableVariants\s*=\s*\[\s*\]/m.test(contents)) {
+    return contents;
+  }
+  if (/bundleCommand\s*=\s*"export:embed"/.test(contents)) {
+    return contents.replace(
+      /(bundleCommand\s*=\s*"export:embed"[^\r\n]*\r?\n)/,
+      '$1    debuggableVariants = []\n'
+    );
+  }
+  return contents;
+}
 
 /**
  * Idempotently registers WSGForegroundPackage inside Android MainApplication (.kt or .java)
@@ -262,8 +280,17 @@ module.exports = function withWSGForegroundService(config) {
     },
   ]);
 
+  // 4. Bundle JS & assets directly into Debug APK when WSG_SELF_CONTAINED_APK=1
+  if (process.env.WSG_SELF_CONTAINED_APK === '1') {
+    config = withAppBuildGradle(config, (config) => {
+      config.modResults.contents = enableStandaloneDemoBundle(config.modResults.contents);
+      return config;
+    });
+  }
+
   return config;
 };
 
 module.exports.registerWSGForegroundPackage = registerWSGForegroundPackage;
 module.exports.applyWSGManifestMods = applyWSGManifestMods;
+module.exports.enableStandaloneDemoBundle = enableStandaloneDemoBundle;

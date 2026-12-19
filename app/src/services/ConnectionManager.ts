@@ -186,7 +186,7 @@ class ConnectionManagerClass {
 
         try {
           if (Platform.OS === 'android') {
-            require('react-native').NativeModules?.WSGForegroundService?.setJsBleActive?.(true)?.catch?.(() => {});
+            await require('react-native').NativeModules?.WSGForegroundService?.setJsBleActive?.(true)?.catch?.(() => {});
           }
           require('./PendingAckQueueService').PendingAckQueueService?.flushPending?.().catch?.(() => {});
         } catch {}
@@ -249,10 +249,17 @@ class ConnectionManagerClass {
           }
         }
       } else {
-        // App backgrounded: pause slow JS retries and hand BLE background watch to Android FGS if armed
+        // App backgrounded: pause slow JS retries; avoid dual-GATT contention by only handing
+        // BLE link to native service if JS does not hold an active verified BLE session.
         this.cancelSlowRetryTimer();
         try {
-          if (Platform.OS === 'android' && (this.connectedDevice || this.lastConnectedDevice) && !this.isManualDisconnect) {
+          const jsSessionAlive = this.state === 'CONNECTED' && Boolean(this.activeSession);
+          if (
+            Platform.OS === 'android' &&
+            !jsSessionAlive &&
+            (this.connectedDevice || this.lastConnectedDevice) &&
+            !this.isManualDisconnect
+          ) {
             require('react-native').NativeModules?.WSGForegroundService?.setJsBleActive?.(false)?.catch?.(() => {});
           }
         } catch {}

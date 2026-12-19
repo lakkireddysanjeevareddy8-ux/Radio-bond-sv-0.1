@@ -2,22 +2,35 @@ package com.sanjuamazing.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * WSGNativeConfigStore
  *
  * Persistent native-layer configuration, deduplication state, offline acknowledgement
- * queue, and service telemetry store backed by Android SharedPreferences.
+ * queue, and service telemetry store backed by Android SharedPreferences + Android Keystore.
  *
  * Security invariants:
+ * - Encrypts cached user access JWT at rest via Android Keystore AES-256-GCM (zero plaintext JWTs on disk on API 23+).
  * - NEVER stores Supabase service_role keys or Firebase server credentials.
- * - Stores user-scoped access tokens ONLY while authenticated; wiped completely on logout/account switch.
  * - Offline acknowledgement records are bound to the owning userId to prevent cross-account replay.
  */
 object WSGNativeConfigStore {
     private const val PREFS_NAME = "wsg_native_monitoring_prefs"
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEY_ALIAS = "wsg_native_session_key_v1"
+    private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val KEY_USER_ACCESS_TOKEN_ENC = "user_access_token_enc"
 
     private const val KEY_ARMED_ENABLED = "armed_enabled"
     private const val KEY_ARMED_DEVICE_ID = "armed_device_id"
@@ -140,22 +153,36 @@ object WSGNativeConfigStore {
         userEmail: String?,
         tokenExpiresAtSec: Long
     ) {
-        prefs(context).edit()
+        val cleanToken = userAccessToken?.trim()?.takeIf { it.isNotEmpty() }
+        val ed = prefs(context).edit()
             .putString(KEY_SUPABASE_URL, supabaseUrl?.trim()?.trimEnd('/'))
             .putString(KEY_SUPABASE_ANON_KEY, supabaseAnonKey?.trim())
-            .putString(KEY_USER_ACCESS_TOKEN, userAccessToken?.trim())
+            .remove(KEY_USER_ACCESS_TOKEN) // Purge any legacy unencrypted slot cleanly
             .putString(KEY_USER_ID, userId?.trim())
             .putString(KEY_USER_EMAIL, userEmail?.trim())
             .putLong(KEY_TOKEN_EXPIRES_AT, tokenExpiresAtSec)
-            .apply()
+
+        if (cleanToken != null) {
+            val encrypted = encryptTokenWithKeystore(cleanToken)
+            if (encrypted != null) {
+                ed.putString(KEY_USER_ACCESS_TOKEN_ENC, encrypted)
+            } else {
+                ed.remove(KEY_USER_ACCESS_TOKEN_ENC)
+            }
+        } else {
+            ed.remove(KEY_USER_ACCESS_TOKEN_ENC)
+        }
+        ed.apply()
     }
 
     fun getAuthConfig(context: Context): AuthConfig {
         val p = prefs(context)
+        val encToken = p.getString(KEY_USER_ACCESS_TOKEN_ENC, null)
+        val decryptedToken = encToken?.let { decryptTokenWithKeystore(it) }
         return AuthConfig(
             supabaseUrl = p.getString(KEY_SUPABASE_URL, null),
             supabaseAnonKey = p.getString(KEY_SUPABASE_ANON_KEY, null),
-            userAccessToken = p.getString(KEY_USER_ACCESS_TOKEN, null),
+            userAccessToken = decryptedToken,
             userId = p.getString(KEY_USER_ID, null),
             userEmail = p.getString(KEY_USER_EMAIL, null),
             tokenExpiresAtSec = p.getLong(KEY_TOKEN_EXPIRES_AT, 0L)
@@ -169,12 +196,69 @@ object WSGNativeConfigStore {
             .remove(KEY_ARMED_DEVICE_ID)
             .remove(KEY_ARMED_DEVICE_ADDRESS)
             .remove(KEY_USER_ACCESS_TOKEN)
+            .remove(KEY_USER_ACCESS_TOKEN_ENC)
             .remove(KEY_USER_ID)
             .remove(KEY_USER_EMAIL)
             .remove(KEY_TOKEN_EXPIRES_AT)
             .remove(KEY_PENDING_ACKS)
             .remove(KEY_PROCESSED_EVENTS)
             .apply()
+    }
+
+    private fun getOrCreateKeystoreKey(): SecretKey? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
+        return try {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
+            ks.load(null)
+            (ks.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
+                val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+                val spec = KeyGenParameterSpec.Builder(
+                    KEY_ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+                keyGen.init(spec)
+                keyGen.generateKey()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun encryptTokenWithKeystore(plaintext: String): String? {
+        return try {
+            val secretKey = getOrCreateKeystoreKey() ?: return null
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+            val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+            val ctB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+            "ksgcm:$ivB64:$ctB64"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decryptTokenWithKeystore(encoded: String): String? {
+        return try {
+            if (!encoded.startsWith("ksgcm:")) return null
+            val parts = encoded.split(":")
+            if (parts.size != 3) return null
+            val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+            val ct = Base64.decode(parts[2], Base64.NO_WRAP)
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER)
+            ks.load(null)
+            val secretKey = ks.getKey(KEY_ALIAS, null) as? SecretKey ?: return null
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun saveAlertPreferences(

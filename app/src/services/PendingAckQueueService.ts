@@ -32,6 +32,7 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-
 class PendingAckQueueServiceClass {
   private listeners: Set<(items: QueuedEmergencyAck[]) => void> = new Set();
   private isFlushing = false;
+  private lastKnownUserId: string | null = null;
 
   public subscribe(cb: (items: QueuedEmergencyAck[]) => void): () => void {
     this.listeners.add(cb);
@@ -102,9 +103,14 @@ class PendingAckQueueServiceClass {
   private getCurrentUserId(): string | null {
     try {
       const { useAppStore } = require('../store/useAppStore');
-      return useAppStore.getState()?.user?.id || null;
+      const storeUid = useAppStore.getState()?.user?.id || null;
+      if (storeUid) {
+        this.lastKnownUserId = storeUid;
+        return storeUid;
+      }
+      return this.lastKnownUserId;
     } catch {
-      return null;
+      return this.lastKnownUserId;
     }
   }
 
@@ -156,6 +162,7 @@ class PendingAckQueueServiceClass {
         };
       }
       userId = userRes.user.id;
+      this.lastKnownUserId = userId;
       actorName =
         userRes.user.user_metadata?.full_name ||
         userRes.user.user_metadata?.name ||

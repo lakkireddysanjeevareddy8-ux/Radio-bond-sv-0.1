@@ -120,3 +120,108 @@ jobs:
       - name: Stop isolated Supabase stack
         if: always()
         run: supabase stop --no-backup
+
+  android-native-qualification:
+    name: Android Prebuild, Kotlin Compilation & Standalone Demo APK Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.11.0'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 36, Build-Tools 36.0.0, NDK 27.1.12297006 & CMake
+        run: |
+          set -eEuo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+      - name: Install Node Dependencies
+        working-directory: app
+        run: npm ci
+      - name: Generate Android Project (Expo Prebuild x2 Idempotency Check)
+        working-directory: app
+        env:
+          EXPO_NO_TELEMETRY: '1'
+          WSG_SELF_CONTAINED_APK: '1'
+        run: |
+          set -eEuo pipefail
+          npx expo prebuild --platform android --clean --no-install
+          npx expo prebuild --platform android --no-install
+          grep -c "WSGForegroundPackage()" android/app/src/main/java/com/sanjuamazing/app/MainApplication.kt | grep -qx "1"
+          grep -q "debuggableVariants = \[\]" android/app/build.gradle
+      - name: Compile Native Kotlin & Assemble Self-Contained Debug APK
+        working-directory: app/android
+        env:
+          EXPO_PUBLIC_SUPABASE_URL: https://xobasrolmpmvrnjcikcq.supabase.co
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI
+          SENTRY_DISABLE_AUTO_UPLOAD: 'true'
+        run: |
+          set -eEuo pipefail
+          mkdir -p ../../ci-logs
+          trap 'ERR_TAIL=$(tail -n 35 ../../ci-logs/android-gradle.log 2>/dev/null | tr "\n" " "); echo "::error title=Android Gradle Build Failure::$ERR_TAIL"' ERR
+          ./gradlew :app:compileDebugKotlin :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee ../../ci-logs/android-gradle.log
+      - name: Inspect Compiled APK Manifest, Packaged Kotlin Classes & JS Bundle
+        run: |
+          set -eEuo pipefail
+          mkdir -p ci-logs
+          APK="app/android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          sha256sum "$APK" | tee ci-logs/apk-sha256.txt
+          ls -lh "$APK" | tee -a ci-logs/apk-sha256.txt
+
+          # Verify embedded Hermes JS bundle & audio siren resources
+          unzip -l "$APK" | tee ci-logs/apk-contents.txt
+          grep -q "assets/index.android.bundle" ci-logs/apk-contents.txt
+          grep -q "res/raw/wsg_siren.wav" ci-logs/apk-contents.txt
+          grep -q "res/raw/emergency_siren.wav" ci-logs/apk-contents.txt
+
+          # Inspect packaged DEX classes directly from APK
+          mkdir -p /tmp/apk-inspect
+          unzip -q "$APK" "classes*.dex" -d /tmp/apk-inspect
+          DEXDUMP="${ANDROID_HOME}/build-tools/36.0.0/dexdump"
+          AAPT2="${ANDROID_HOME}/build-tools/36.0.0/aapt2"
+          for cls in \
+            "Lcom/sanjuamazing/app/WSGConnectedDeviceService;" \
+            "Lcom/sanjuamazing/app/EmergencyAlertActivity;" \
+            "Lcom/sanjuamazing/app/WSGAlarmPlayer;" \
+            "Lcom/sanjuamazing/app/WSGBootReceiver;" \
+            "Lcom/sanjuamazing/app/WSGNotificationActionReceiver;" \
+            "Lcom/sanjuamazing/app/WSGNativeAckSync;" \
+            "Lcom/sanjuamazing/app/WSGNativeConfigStore;" \
+            "Lcom/sanjuamazing/app/WSGForegroundPackage;" \
+            "Lcom/sanjuamazing/app/WSGForegroundServiceModule;"
+          do
+            if ! "$DEXDUMP" -f /tmp/apk-inspect/classes*.dex | grep -Fq "$cls"; then
+              echo "::error::Missing compiled Kotlin class in APK DEX: $cls"
+              exit 1
+            fi
+          done
+
+          "$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml | tee ci-logs/apk-manifest.txt
+          grep -q "WSGConnectedDeviceService" ci-logs/apk-manifest.txt
+          grep -q "connectedDevice" ci-logs/apk-manifest.txt || grep -q "foregroundServiceType" ci-logs/apk-manifest.txt
+          grep -q "EmergencyAlertActivity" ci-logs/apk-manifest.txt
+          grep -q "WSGBootReceiver" ci-logs/apk-manifest.txt
+          grep -q "WSGNotificationActionReceiver" ci-logs/apk-manifest.txt
+          grep -q "USE_FULL_SCREEN_INTENT" ci-logs/apk-manifest.txt
+          grep -q "POST_NOTIFICATIONS" ci-logs/apk-manifest.txt
+          grep -q "FOREGROUND_SERVICE_CONNECTED_DEVICE" ci-logs/apk-manifest.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-native-verification-logs
+          path: ci-logs/
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: wsg-01-internal-demo-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7

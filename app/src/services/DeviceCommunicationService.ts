@@ -514,6 +514,43 @@ export class DeviceCommunicationService {
     return event;
   }
 
+  public async acknowledgeEmergencyWithDetails(
+    eventId: string,
+    deviceId?: string
+  ): Promise<{
+    ok: boolean;
+    syncStatus: 'SYNCED' | 'PENDING_SYNC' | 'AUTH_EXPIRED' | 'UNAUTHORIZED_FORBIDDEN';
+    message: string;
+  }> {
+    try {
+      const ok = await this.acknowledgeEmergency(eventId, deviceId);
+      if (!ok) {
+        return {
+          ok: false,
+          syncStatus: 'UNAUTHORIZED_FORBIDDEN',
+          message: 'Not authorized to acknowledge this device event',
+        };
+      }
+      const { PendingAckQueueService } = require('./PendingAckQueueService');
+      const queued = await PendingAckQueueService.getQueue();
+      const pendingMatch = queued.find((q: any) => q.eventId === eventId);
+      if (pendingMatch) {
+        return {
+          ok: true,
+          syncStatus: pendingMatch.syncStatus,
+          message: pendingMatch.lastError || 'Queued offline pending server synchronization',
+        };
+      }
+      return { ok: true, syncStatus: 'SYNCED', message: 'Synchronized with backend' };
+    } catch (e: any) {
+      return {
+        ok: false,
+        syncStatus: 'PENDING_SYNC',
+        message: e?.message || 'Pending offline synchronization',
+      };
+    }
+  }
+
   /**
    * STEP 9: Acknowledge emergency (ACTIVE -> ACKNOWLEDGED)
    * Stops escalation countdown immediately.

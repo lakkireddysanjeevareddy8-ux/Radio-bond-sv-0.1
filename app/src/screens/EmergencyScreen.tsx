@@ -45,6 +45,7 @@ export const EmergencyScreen: React.FC = () => {
 
   const [isMuted, setIsMuted] = useState(false);
   const [isAcknowledged, setIsAcknowledged] = useState(false);
+  const [ackSyncState, setAckSyncState] = useState<'NONE' | 'SYNCED' | 'PENDING_SYNC' | 'AUTH_EXPIRED' | 'UNAUTHORIZED_FORBIDDEN'>('NONE');
   const [showPersonCheckModal, setShowPersonCheckModal] = useState(false);
   const [feedbackModalInfo, setFeedbackModalInfo] = useState<{ eventId: string; deviceId: string } | null>(null);
   const [pulseAnim] = useState(new Animated.Value(1));
@@ -58,6 +59,7 @@ export const EmergencyScreen: React.FC = () => {
       setIsMuted(false);
       const isAck = activeEmergency.status === 'ACKNOWLEDGED' || activeEmergency.status === 'acknowledged';
       setIsAcknowledged(isAck);
+      setAckSyncState(isAck ? 'SYNCED' : 'NONE');
 
       EmergencySoundService.dispatchEmergencyNotification(activeEmergency);
 
@@ -169,19 +171,42 @@ export const EmergencyScreen: React.FC = () => {
    * Stops escalation countdown.
    */
   const handleAcknowledge = async () => {
-    setIsAcknowledged(true);
     setCountdownSeconds(null);
     EscalationEngineService.stopEscalation();
     EmergencySoundService.acknowledgeAlert();
 
     const eventId = activeEmergency.eventId || activeEmergency.id;
-    await deviceService.acknowledgeEmergency(eventId, activeEmergency.deviceId);
+    const res =
+      typeof (deviceService as any).acknowledgeEmergencyWithDetails === 'function'
+        ? await (deviceService as any).acknowledgeEmergencyWithDetails(eventId, activeEmergency.deviceId)
+        : {
+            ok: await deviceService.acknowledgeEmergency(eventId, activeEmergency.deviceId),
+            syncStatus: 'SYNCED' as const,
+            message: 'Acknowledged',
+          };
 
-    setActiveEmergency({
-      ...activeEmergency,
-      status: 'acknowledged',
-      acknowledgedAt: new Date().toISOString(),
-    });
+    if (!res.ok) {
+      setIsAcknowledged(false);
+      setAckSyncState(res.syncStatus);
+      Alert.alert('Acknowledgement Not Permitted', res.message || 'Please check your authorization or sign in again.');
+      return;
+    }
+
+    setAckSyncState(res.syncStatus);
+    if (res.syncStatus === 'SYNCED') {
+      setIsAcknowledged(true);
+      setActiveEmergency({
+        ...activeEmergency,
+        status: 'acknowledged',
+        acknowledgedAt: new Date().toISOString(),
+      });
+    } else {
+      setIsAcknowledged(false);
+      Alert.alert(
+        'Queued Offline (Pending Server Sync)',
+        'This phone alarm is silenced, and your acknowledgement is saved offline. Server confirmation is NOT complete until connectivity returns.'
+      );
+    }
   };
 
   /**
@@ -558,7 +583,11 @@ export const EmergencyScreen: React.FC = () => {
                 >
                   <Check size={24} color={isAcknowledged ? '#065F46' : '#1E293B'} />
                   <Text style={isAcknowledged ? styles.checkingBtnTextAcknowledged : styles.checkingBtnText}>
-                    {isAcknowledged ? 'RESPONDING (ACKNOWLEDGED)' : "I'M RESPONDING (ACKNOWLEDGE)"}
+                    {isAcknowledged
+                      ? 'RESPONDING (SERVER CONFIRMED)'
+                      : ackSyncState === 'PENDING_SYNC'
+                      ? 'QUEUED OFFLINE (PENDING SYNC)'
+                      : "I'M RESPONDING (ACKNOWLEDGE)"}
                   </Text>
                 </TouchableOpacity>
 
@@ -608,7 +637,12 @@ export const EmergencyScreen: React.FC = () => {
                   {isAcknowledged ? (
                     <>
                       <Check size={24} color="#065F46" />
-                      <Text style={styles.checkingBtnTextAcknowledged}>I'M CHECKING (IN PROGRESS)</Text>
+                      <Text style={styles.checkingBtnTextAcknowledged}>I'M CHECKING (SERVER CONFIRMED)</Text>
+                    </>
+                  ) : ackSyncState === 'PENDING_SYNC' ? (
+                    <>
+                      <Clock size={24} color="#B45309" />
+                      <Text style={styles.checkingBtnText}>QUEUED OFFLINE (PENDING SYNC)</Text>
                     </>
                   ) : (
                     <>
