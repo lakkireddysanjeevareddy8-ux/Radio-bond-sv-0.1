@@ -8,14 +8,14 @@
 
 Executed via `app/src/services/__tests__/phase4EmergencyDeliveryEscalation.test.ts` (5 concurrent batches × 10 simultaneous distinct emergencies = 50 requests):
 
-| Metric | Measured Result |
-|---|---|
-| Sample Size (`N`) | 50 simultaneous emergency requests |
-| Median (`p50`) | `14.44 ms` |
-| 95th Percentile (`p95`) | `418.83 ms` |
-| 99th Percentile (`p99`) | `436.04 ms` |
-| Worst Observed (`max`) | `436.04 ms` |
-| Failures (`status !== 200`) | `0` |
+| Metric | Full-Suite Parallel Run | Isolated Suite Run |
+|---|---|---|
+| Sample Size (`N`) | 50 simultaneous requests | 50 simultaneous requests |
+| Median (`p50`) | `14.44 ms` | `7.30 ms` |
+| 95th Percentile (`p95`) | `418.83 ms` | `71.84 ms` |
+| 99th Percentile (`p99`) | `436.04 ms` | `73.67 ms` |
+| Worst Observed (`max`) | `436.04 ms` | `73.67 ms` |
+| Failures (`status !== 200`) | `0` | `0` |
 
 *(Note: `p95`/`p99` spike occurs on the first parallel cold-start batch where Promise scheduling/WebCrypto hashing contends across all 10 simultaneous workers; steady-state requests settle near `14.44 ms`.)*
 

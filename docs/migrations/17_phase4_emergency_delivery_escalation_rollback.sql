@@ -16,7 +16,14 @@ DROP TABLE IF EXISTS public.emergency_escalations;
 DROP TABLE IF EXISTS public.emergency_delivery_attempts;
 DROP TABLE IF EXISTS public.emergency_lifecycle_audit;
 
+ALTER TABLE public.emergency_notifications
+    DROP CONSTRAINT IF EXISTS emergency_notifications_type_v4_check,
+    DROP CONSTRAINT IF EXISTS emergency_notifications_status_v4_check;
+
 ALTER TABLE public.emergency_notification_outbox
+    DROP CONSTRAINT IF EXISTS emergency_notification_outbox_failure_class_check,
+    DROP CONSTRAINT IF EXISTS emergency_notification_outbox_status_v4_check,
+    DROP CONSTRAINT IF EXISTS emergency_notification_outbox_channel_check,
     DROP COLUMN IF EXISTS expires_at,
     DROP COLUMN IF EXISTS dead_letter_at,
     DROP COLUMN IF EXISTS receipt_checked_at,
@@ -30,6 +37,7 @@ ALTER TABLE public.emergency_notification_outbox
     DROP COLUMN IF EXISTS channel;
 
 ALTER TABLE public.emergency_events
+    DROP CONSTRAINT IF EXISTS emergency_events_status_v4_check,
     DROP CONSTRAINT IF EXISTS emergency_events_lifecycle_state_check,
     DROP COLUMN IF EXISTS lifecycle_state;
 

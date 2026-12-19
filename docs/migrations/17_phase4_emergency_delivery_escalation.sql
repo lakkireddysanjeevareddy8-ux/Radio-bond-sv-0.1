@@ -124,7 +124,46 @@ CREATE POLICY "Service role full access on emergency_lifecycle_audit"
 REVOKE ALL ON public.emergency_lifecycle_audit FROM PUBLIC, anon;
 GRANT SELECT ON public.emergency_lifecycle_audit TO authenticated;
 
--- 3. Valid Lifecycle State Transition Enforcer
+-- 3. Valid Lifecycle State Transition Enforcer (with scoped trigger guard for system/worker transitions)
+CREATE OR REPLACE FUNCTION public.guard_emergency_events_caregiver_update()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+BEGIN
+    IF current_setting('role', true) = 'service_role'
+       OR current_user IN ('postgres', 'supabase_admin')
+       OR COALESCE(current_setting('wsg.allow_lifecycle_transition', true), '') = 'on'
+       OR (v_uid IS NOT NULL AND v_uid = OLD.owner_user_id) THEN
+        RETURN NEW;
+    END IF;
+
+    IF NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id
+       OR NEW.device_id IS DISTINCT FROM OLD.device_id
+       OR NEW.is_test IS DISTINCT FROM OLD.is_test
+       OR NEW.source IS DISTINCT FROM OLD.source
+       OR NEW.external_event_id IS DISTINCT FROM OLD.external_event_id THEN
+        RAISE EXCEPTION 'FORBIDDEN: Caregivers cannot alter emergency ownership or metadata fields'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF OLD.is_test = true OR OLD.source = 'test' THEN
+        RAISE EXCEPTION 'FORBIDDEN: Test events are isolated from caregiver updates'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF NEW.status IS DISTINCT FROM 'acknowledged' THEN
+        RAISE EXCEPTION 'FORBIDDEN: Caregivers may only acknowledge real emergencies'
+            USING ERRCODE = '42501';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.transition_emergency_lifecycle(
     p_event_id UUID,
     p_to_state TEXT,
@@ -216,6 +255,7 @@ BEGIN
         ELSE 'active'
     END;
 
+    PERFORM set_config('wsg.allow_lifecycle_transition', 'on', true);
     UPDATE public.emergency_events
     SET lifecycle_state = v_target,
         status = v_mapped_status,
@@ -223,6 +263,7 @@ BEGIN
         acknowledged_at = CASE WHEN v_target IN ('ACKNOWLEDGED', 'RESPONDING') THEN COALESCE(acknowledged_at, v_now) ELSE acknowledged_at END,
         updated_at = v_now
     WHERE id = v_ev.id;
+    PERFORM set_config('wsg.allow_lifecycle_transition', 'off', true);
 
     INSERT INTO public.emergency_lifecycle_audit (
         emergency_event_id, device_id, from_state, to_state, actor_user_id, actor_role, reason, metadata, created_at
@@ -716,9 +757,11 @@ BEGIN
 
     IF jsonb_array_length(v_outbox_jobs) > 0 THEN
         v_initial_lifecycle := 'NOTIFICATION_QUEUED';
+        PERFORM set_config('wsg.allow_lifecycle_transition', 'on', true);
         UPDATE public.emergency_events
         SET lifecycle_state = 'NOTIFICATION_QUEUED', updated_at = p_server_received_at
         WHERE id = p_event_uuid;
+        PERFORM set_config('wsg.allow_lifecycle_transition', 'off', true);
     END IF;
 
     -- Record DETECTED -> PERSISTED (-> NOTIFICATION_QUEUED) audit trail
@@ -1129,6 +1172,7 @@ BEGIN
     );
 
     -- Preserve compatibility with Phase 2B trigger (caregiver updates keep status='acknowledged' while advancing lifecycle_state)
+    PERFORM set_config('wsg.allow_lifecycle_transition', 'on', true);
     UPDATE public.emergency_events
     SET status = CASE WHEN v_is_owner THEN v_clean_action ELSE 'acknowledged' END,
         lifecycle_state = v_target_lifecycle,
@@ -1139,6 +1183,7 @@ BEGIN
         responding_at = v_now,
         updated_at = v_now
     WHERE id = v_ev.id;
+    PERFORM set_config('wsg.allow_lifecycle_transition', 'off', true);
 
     UPDATE public.emergencies
     SET status = 'ACKNOWLEDGED',
