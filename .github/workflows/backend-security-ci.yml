@@ -109,14 +109,14 @@ jobs:
           supabase functions serve --no-verify-jwt --env-file /tmp/ci-functions.env &
           FUNC_PID=$!
           sleep 6
-          node tests/integration/backendSecurity.integration.mjs 2>&1 | tee ci-logs/http-integration.log
-          TEST_EXIT=$?
-          kill $FUNC_PID || true
-          rm -f /tmp/ci-functions.env
-          if [ $TEST_EXIT -ne 0 ]; then
+          TEST_EXIT=0
+          if ! node tests/integration/backendSecurity.integration.mjs 2>&1 | tee ci-logs/http-integration.log; then
+            TEST_EXIT=1
             ERR_TAIL=$(tail -n 25 ci-logs/http-integration.log | tr '\n' ' ')
             echo "::error title=Step 8 HTTP Integration Failure::$ERR_TAIL"
           fi
+          kill $FUNC_PID || true
+          rm -f /tmp/ci-functions.env
           exit $TEST_EXIT
       - uses: actions/upload-artifact@v4
         if: always()

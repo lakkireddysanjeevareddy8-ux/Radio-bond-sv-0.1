@@ -94,12 +94,13 @@ async function run() {
 
     // 2. Concurrent duplicate race submissions -> 1 persisted row
     const dupEventId = `evt-conc-${suffix}`;
-    const postValid = (evtId, ts = 42, extra = {}) =>
+    const postValidWithSecret = (tokenSecret, evtId, ts = 42, extra = {}) =>
       fetch(ingressUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-device-id': testDeviceId, 'x-device-token': initialSecret },
+        headers: { 'Content-Type': 'application/json', 'x-device-id': testDeviceId, 'x-device-token': tokenSecret },
         body: JSON.stringify({ deviceId: testDeviceId, eventId: evtId, timestamp: ts, trigger: 'RADAR_FALL', ...extra }),
       });
+    const postValid = (evtId, ts = 42, extra = {}) => postValidWithSecret(initialSecret, evtId, ts, extra);
 
     const [c1, c2] = await Promise.all([postValid(dupEventId), postValid(dupEventId)]);
     assert.equal(c1.status, 200);
@@ -286,13 +287,21 @@ async function run() {
     const jWorker = await rAuthWorker.json();
     assert.equal(jWorker.success, true);
 
-    // Performance measurement sample across 10 real ingress calls on local stack
+    const { data: monOwner, error: monOwnerErr } = await ownerA.client.rpc('get_emergency_monitoring_details', { p_event_id: realEvtId });
+    assert.ifError(monOwnerErr);
+    assert.equal(monOwner.event_id, realEvtId);
+    assert.ok(!JSON.stringify(monOwner).includes('ExponentPushToken['), 'Monitoring details must never expose push tokens');
+
+    const { error: monUnauthErr } = await ownerB.client.rpc('get_emergency_monitoring_details', { p_event_id: realEvtId });
+    assert.ok(monUnauthErr, 'Owner B must be blocked from get_emergency_monitoring_details');
+
+    // Performance measurement sample across 10 real ingress calls on local stack (using rotated device secret)
     const latencies = [];
     for (let i = 0; i < 10; i++) {
       const t0 = performance.now();
-      const rPerf = await postValid(`evt-perf-${suffix}-${i}`, 100 + i);
+      const rPerf = await postValidWithSecret(rotatedSecret, `evt-perf-${suffix}-${i}`, 100 + i);
       const t1 = performance.now();
-      assert.equal(rPerf.status, 200);
+      assert.equal(rPerf.status, 200, `Expected 200 for perf ingress iteration ${i}, got ${rPerf.status}`);
       latencies.push(t1 - t0);
     }
     latencies.sort((a, b) => a - b);
