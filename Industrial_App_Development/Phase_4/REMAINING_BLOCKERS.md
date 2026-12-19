@@ -2,7 +2,7 @@
 
 ## 1. Software & CI Blockers Closed in Phase 4
 
-- Server-authoritative emergency state machine (`DETECTED` through `RESOLVED` / `CANCELLED`), atomic escalation scheduling, durable crash-recoverable outbox leases, `DeviceNotRegistered` token deactivation, Expo push receipt reconciliation, and CI qualification (Migrations `01`–`17`, `66/66` pgTAP assertions, `11/11` Deno checks, live local HTTP integration, `25/25` Jest suites / `229/229` tests, `0` TypeScript errors) are **complete** and verified in CI run `50447527653`.
+- Server-authoritative emergency state machine (`DETECTED` through `RESOLVED` / `CANCELLED`), caregiver `emergency_events` ownership immutability (`guard_emergency_events_caregiver_update` + RLS `WITH CHECK` defense-in-depth), atomic escalation scheduling, durable crash-recoverable outbox leases, `DeviceNotRegistered` token deactivation, Expo push receipt reconciliation, and CI qualification (Migrations `01`–`17`, `70/70` pgTAP assertions, `11/11` Deno checks, live local HTTP integration, `25/25` Jest suites / `229/229` tests, `0` TypeScript errors) are **complete** and verified in CI run `50450423906` (`c756bf8959ed9d3e9613cfd2a03c441b49a9ec23`).
 
 ---
 
