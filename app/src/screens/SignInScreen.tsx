@@ -124,7 +124,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                     text: 'Not Now',
                     style: 'cancel',
                     onPress: () => {
-                      CaregiverInvitationService.clearPendingInviteToken().catch(() => {});
+                      CaregiverInvitationService.clearPendingInviteToken().catch(() => { });
                     },
                   },
                   {
@@ -141,7 +141,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
                 ]
               );
             }
-          } catch {}
+          } catch { }
 
           if (verifiedSession.user?.email) {
             try {
