@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(66);
+SELECT plan(70);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -144,6 +144,24 @@ SELECT throws_ok(
 SELECT throws_ok(
   $$ UPDATE public.emergency_events SET status = 'acknowledged', owner_user_id = '33333333-3333-4333-8333-333333333333' WHERE id = '99999999-1111-4111-8111-111111111111' $$,
   '42501', NULL, 'Caregiver cannot tamper with owner_user_id during acknowledgement'
+);
+SELECT throws_ok(
+  $$ UPDATE public.emergency_events SET status = 'acknowledged', device_id = 'WSG-PGTAP-B' WHERE id = '99999999-1111-4111-8111-111111111111' $$,
+  '42501', NULL, 'Caregiver cannot tamper with device_id during acknowledgement'
+);
+SELECT throws_ok(
+  $$ SELECT set_config('wsg.allow_lifecycle_transition', 'on', true); UPDATE public.emergency_events SET status = 'acknowledged', owner_user_id = '33333333-3333-4333-8333-333333333333' WHERE id = '99999999-1111-4111-8111-111111111111' $$,
+  '42501', NULL, 'Caregiver cannot alter owner_user_id even if lifecycle transition GUC is set'
+);
+SELECT is(
+  (SELECT owner_user_id::text FROM public.emergency_events WHERE id = '99999999-1111-4111-8111-111111111111'),
+  '11111111-1111-4111-8111-111111111111',
+  'Unauthorized caregiver updates leave emergency owner_user_id unchanged'
+);
+SELECT is(
+  (SELECT device_id || ':' || status || ':' || is_test::text FROM public.emergency_events WHERE id = '99999999-1111-4111-8111-111111111111'),
+  'WSG-PGTAP-A:active:false',
+  'Unauthorized caregiver updates leave emergency device_id, status, and is_test unchanged'
 );
 SELECT lives_ok(
   $$ UPDATE public.emergency_events SET status = 'acknowledged' WHERE id = '99999999-1111-4111-8111-111111111111' $$,

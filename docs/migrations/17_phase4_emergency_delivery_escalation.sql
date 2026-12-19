@@ -14,21 +14,31 @@ SET search_path = public
 AS $$
 DECLARE
     v_uid UUID := auth.uid();
+    v_role TEXT := COALESCE(NULLIF(current_setting('role', true), ''), 'none');
+    v_is_service_role BOOLEAN := (v_role = 'service_role');
+    v_is_superuser_session BOOLEAN := (v_role IN ('none', 'postgres', 'supabase_admin') AND v_uid IS NULL);
+    v_is_owner BOOLEAN := (v_uid IS NOT NULL AND v_uid = OLD.owner_user_id);
 BEGIN
-    IF current_setting('role', true) = 'service_role'
-       OR current_user IN ('postgres', 'supabase_admin')
-       OR COALESCE(current_setting('wsg.allow_lifecycle_transition', true), '') = 'on'
-       OR (v_uid IS NOT NULL AND v_uid = OLD.owner_user_id) THEN
+    -- SECURITY DEFINER triggers always have current_user = function owner (postgres),
+    -- so we MUST inspect current_setting('role', true) and auth.uid() rather than current_user.
+    IF v_is_service_role OR v_is_superuser_session THEN
         RETURN NEW;
     END IF;
 
-    IF NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id
-       OR NEW.device_id IS DISTINCT FROM OLD.device_id
-       OR NEW.is_test IS DISTINCT FROM OLD.is_test
-       OR NEW.source IS DISTINCT FROM OLD.source
-       OR NEW.external_event_id IS DISTINCT FROM OLD.external_event_id THEN
+    -- Non-owners must NEVER alter ownership or source identity fields (even if lifecycle GUC is set)
+    IF NOT v_is_owner AND (
+        NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id
+        OR NEW.device_id IS DISTINCT FROM OLD.device_id
+        OR NEW.is_test IS DISTINCT FROM OLD.is_test
+        OR NEW.source IS DISTINCT FROM OLD.source
+        OR NEW.external_event_id IS DISTINCT FROM OLD.external_event_id
+    ) THEN
         RAISE EXCEPTION 'FORBIDDEN: Caregivers cannot alter emergency ownership or metadata fields'
             USING ERRCODE = '42501';
+    END IF;
+
+    IF v_is_owner THEN
+        RETURN NEW;
     END IF;
 
     IF OLD.is_test = true OR OLD.source = 'test' THEN
@@ -36,14 +46,70 @@ BEGIN
             USING ERRCODE = '42501';
     END IF;
 
+    -- Scoped bypass strictly for internal RPCs (e.g. acknowledge_emergency_synchronized)
+    IF COALESCE(current_setting('wsg.allow_lifecycle_transition', true), '') = 'on' THEN
+        IF NEW.status NOT IN ('acknowledged', 'responding')
+           OR COALESCE(NEW.lifecycle_state, '') NOT IN ('ACKNOWLEDGED', 'RESPONDING') THEN
+            RAISE EXCEPTION 'FORBIDDEN: Caregivers may only acknowledge or respond to real emergencies'
+                USING ERRCODE = '42501';
+        END IF;
+        RETURN NEW;
+    END IF;
+
     IF NEW.status IS DISTINCT FROM 'acknowledged' THEN
         RAISE EXCEPTION 'FORBIDDEN: Caregivers may only acknowledge real emergencies'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF NEW.lifecycle_state IS DISTINCT FROM OLD.lifecycle_state
+       AND NEW.lifecycle_state NOT IN ('ACKNOWLEDGED', 'RESPONDING') THEN
+        RAISE EXCEPTION 'FORBIDDEN: Caregivers cannot set arbitrary lifecycle states'
             USING ERRCODE = '42501';
     END IF;
 
     RETURN NEW;
 END;
 $$;
+
+-- Harden caregiver emergency_events UPDATE RLS policy in depth so RLS WITH CHECK also prevents ownership tampering
+DROP POLICY IF EXISTS "Active enabled caregivers can acknowledge real owner emergencies" ON public.emergency_events;
+CREATE POLICY "Active enabled caregivers can acknowledge real owner emergencies"
+    ON public.emergency_events FOR UPDATE TO authenticated
+    USING (
+        COALESCE(is_test, false) = false
+        AND source <> 'test'
+        AND EXISTS (
+            SELECT 1
+            FROM public.trusted_contact_users tcu
+            JOIN public.emergency_contacts ec ON ec.id = tcu.contact_id
+            WHERE ec.owner_user_id = emergency_events.owner_user_id
+              AND tcu.contact_user_id = auth.uid()
+              AND tcu.status = 'active'
+              AND ec.is_enabled = true
+        )
+    )
+    WITH CHECK (
+        status = 'acknowledged'
+        AND COALESCE(is_test, false) = false
+        AND source <> 'test'
+        AND EXISTS (
+            SELECT 1
+            FROM public.trusted_contact_users tcu
+            JOIN public.emergency_contacts ec ON ec.id = tcu.contact_id
+            WHERE ec.owner_user_id = emergency_events.owner_user_id
+              AND tcu.contact_user_id = auth.uid()
+              AND tcu.status = 'active'
+              AND ec.is_enabled = true
+        )
+        AND (
+            device_id IS NULL
+            OR EXISTS (
+                SELECT 1 FROM public.devices d
+                WHERE d.id = emergency_events.device_id
+                  AND d.owner_user_id = emergency_events.owner_user_id
+            )
+        )
+    );
 
 ALTER TABLE public.emergency_events
     ADD COLUMN IF NOT EXISTS lifecycle_state TEXT NOT NULL DEFAULT 'PERSISTED';

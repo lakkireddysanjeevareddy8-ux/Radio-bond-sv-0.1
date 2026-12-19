@@ -149,6 +149,21 @@ async function run() {
     const cgCancelErr = await activeCg.client.from('emergency_events').update({ status: 'cancelled' }).eq('id', realEvtId);
     assert.ok(cgCancelErr.error, 'Caregiver must be blocked from cancelling emergency');
 
+    const cgTamperOwnerErr = await activeCg.client
+      .from('emergency_events')
+      .update({ status: 'acknowledged', owner_user_id: activeCg.id })
+      .eq('id', realEvtId);
+    assert.ok(cgTamperOwnerErr.error, 'Caregiver must be blocked from tampering owner_user_id during acknowledgement');
+
+    const { data: unchangedEvt } = await admin
+      .from('emergency_events')
+      .select('owner_user_id, device_id, status')
+      .eq('id', realEvtId)
+      .single();
+    assert.equal(unchangedEvt.owner_user_id, ownerA.id, 'Rejected caregiver update must leave owner_user_id intact');
+    assert.equal(unchangedEvt.device_id, testDeviceId, 'Rejected caregiver update must leave device_id intact');
+    assert.equal(unchangedEvt.status, 'active', 'Rejected caregiver update must leave emergency status intact');
+
     await ownerA.client.from('emergency_contacts').update({ is_enabled: false }).eq('id', ec.id);
     const revokedRead = await activeCg.client.from('emergency_events').select('*').eq('id', realEvtId);
     assert.equal(revokedRead.data?.length ?? 0, 0, 'Disabled/revoked caregiver must lose read access immediately');

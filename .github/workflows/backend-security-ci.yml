@@ -65,8 +65,9 @@ jobs:
       - name: Execute Migrations 01-17, Rollback Parity & pgTAP Security Suite
         run: |
           mkdir -p ci-logs
-          set -o pipefail
-          if ! {
+          set -eEuo pipefail
+          trap 'ERR_TAIL=$(tail -n 30 ci-logs/migrations-pgtap.log 2>/dev/null | tr "\n" " "); echo "::error title=Step 7 SQL/pgTAP Failure::$ERR_TAIL"' ERR
+          {
             echo "=== Applying bootstrap + migrations 01-17 ==="
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20260101000000_base_schema_bootstrap.sql
             for f in docs/migrations/[01][0-9]_*.sql; do
@@ -87,16 +88,12 @@ jobs:
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/15_phase3a1_integrated_qualification.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/16_phase3b_family_safety_network.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/17_phase4_emergency_delivery_escalation.sql
-          } 2>&1 | tee ci-logs/migrations-pgtap.log; then
-            ERR_TAIL=$(tail -n 25 ci-logs/migrations-pgtap.log | tr '\n' ' ')
-            echo "::error title=Step 7 SQL/pgTAP Failure::$ERR_TAIL"
-            exit 1
-          fi
+          } 2>&1 | tee ci-logs/migrations-pgtap.log
       - name: Serve Edge Functions locally & run authenticated API integration tests
         env:
           TEST_SUPABASE_URL: http://127.0.0.1:54321
         run: |
-          set -o pipefail
+          set -eEuo pipefail
           STATUS_JSON=$(supabase status -o json)
           export TEST_SUPABASE_ANON_KEY=$(echo "$STATUS_JSON" | jq -r .ANON_KEY)
           export TEST_SUPABASE_SERVICE_ROLE_KEY=$(echo "$STATUS_JSON" | jq -r .SERVICE_ROLE_KEY)
@@ -108,16 +105,10 @@ jobs:
           EOF
           supabase functions serve --no-verify-jwt --env-file /tmp/ci-functions.env &
           FUNC_PID=$!
+          trap 'kill $FUNC_PID 2>/dev/null || true; rm -f /tmp/ci-functions.env' EXIT
+          trap 'ERR_TAIL=$(tail -n 30 ci-logs/http-integration.log 2>/dev/null | tr "\n" " "); echo "::error title=Step 8 HTTP Integration Failure::$ERR_TAIL"' ERR
           sleep 6
-          TEST_EXIT=0
-          if ! node tests/integration/backendSecurity.integration.mjs 2>&1 | tee ci-logs/http-integration.log; then
-            TEST_EXIT=1
-            ERR_TAIL=$(tail -n 25 ci-logs/http-integration.log | tr '\n' ' ')
-            echo "::error title=Step 8 HTTP Integration Failure::$ERR_TAIL"
-          fi
-          kill $FUNC_PID || true
-          rm -f /tmp/ci-functions.env
-          exit $TEST_EXIT
+          node tests/integration/backendSecurity.integration.mjs 2>&1 | tee ci-logs/http-integration.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
