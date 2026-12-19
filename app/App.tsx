@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Platform } from 'react-native';
+import { Platform, DeviceEventEmitter } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { AppNavigator } from './src/navigation/AppNavigator';
 import { EmergencyScreen } from './src/screens/EmergencyScreen';
@@ -62,6 +62,9 @@ export default function App() {
     EmergencyPushService.setOnEmergencyReceived((event) => {
       setActiveEmergency(event);
     });
+    try {
+      require('./src/services/PendingAckQueueService').PendingAckQueueService?.flushPending?.().catch?.(() => {});
+    } catch {}
 
     // Ensure active BLE Event Characteristic monitoring is running
     const activeBle = BluetoothService.getActiveSession();
@@ -118,6 +121,43 @@ export default function App() {
             }
           })
           .catch(() => {});
+
+        // 4. Native Android service event sync (avoiding competing notification handlers)
+        if (Platform.OS === 'android' && DeviceEventEmitter && typeof DeviceEventEmitter.addListener === 'function') {
+          const nativeEmgSub = DeviceEventEmitter.addListener('wsgNativeEmergencyReceived', (payload: any) => {
+            if (!payload?.eventId) return;
+            if (!EmergencyPushService.isEventAlreadyProcessed(payload.eventId)) {
+              EmergencyPushService.markEventProcessed(payload.eventId);
+              setActiveEmergency({
+                id: payload.eventId,
+                eventId: payload.eventId,
+                deviceId: payload.deviceId || 'WSG-01',
+                deviceName: payload.deviceName || 'Washroom Safety Guardian',
+                type: 'EMERGENCY',
+                eventType: 'EMERGENCY',
+                trigger: payload.trigger || 'BLE_FALL_EMERGENCY',
+                severity: 'CRITICAL',
+                timestamp: new Date().toISOString(),
+                status: 'ACTIVE',
+                isTestAlert: Boolean(payload.isTest),
+                metadata: { room: payload.location || 'Washroom' },
+              });
+            }
+          });
+          const nativeAckSub = DeviceEventEmitter.addListener('wsgNativeAckResult', () => {
+            try {
+              require('./src/services/PendingAckQueueService').PendingAckQueueService?.flushPending?.().catch?.(() => {});
+            } catch {}
+          });
+          const origNotifSub = notifSub;
+          notifSub = {
+            remove: () => {
+              origNotifSub?.remove?.();
+              nativeEmgSub?.remove?.();
+              nativeAckSub?.remove?.();
+            },
+          };
+        }
       } catch (nativeErr) {
         console.warn('[App] Native notification listener setup note:', nativeErr);
       }

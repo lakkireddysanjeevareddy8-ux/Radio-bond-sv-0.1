@@ -598,6 +598,10 @@ export class DeviceCommunicationService {
         if (user?.id && /row-level security|permission|forbidden|42501/i.test(evErr.message || '')) {
           return false;
         }
+        try {
+          const { PendingAckQueueService } = require('./PendingAckQueueService');
+          await PendingAckQueueService.submitOrQueueAck(eventId, deviceId || this.currentDeviceId || 'WSG-01', 'responding');
+        } catch {}
       }
 
       // 4. Update legacy emergencies

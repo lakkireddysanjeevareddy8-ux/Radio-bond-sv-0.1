@@ -13,6 +13,8 @@ import { logger } from '../utils/logger';
 class EmergencyPushServiceClass {
   private processedEventIds: Set<string> = new Set<string>();
   private onEmergencyReceivedCallback?: (event: EmergencyEvent) => void;
+  private tokenRefreshSub: any = null;
+  private static readonly MAX_PUSH_AGE_MS = 30 * 60 * 1000;
 
   public setOnEmergencyReceived(callback: (event: EmergencyEvent) => void) {
     this.onEmergencyReceivedCallback = callback;
@@ -67,6 +69,47 @@ class EmergencyPushServiceClass {
       `emg_${Date.now()}`
     );
 
+    const rawStatus = String(
+      rawPayload.status || (rawPayload.data && rawPayload.data.status) || ''
+    ).toLowerCase();
+    const rawLifecycle = String(
+      rawPayload.lifecycleState ||
+      rawPayload.lifecycle_state ||
+      (rawPayload.data && (rawPayload.data.lifecycleState || rawPayload.data.lifecycle_state)) ||
+      ''
+    ).toUpperCase();
+
+    if (
+      ['resolved', 'cancelled', 'safe', 'closed', 'false_alarm'].includes(rawStatus) ||
+      ['RESOLVED', 'CANCELLED'].includes(rawLifecycle)
+    ) {
+      logger.info('EMERGENCY', `Ignoring already-closed/resolved emergency push ${eventId} (status=${rawStatus || rawLifecycle})`);
+      if (Platform.OS === 'android') {
+        try {
+          const { NativeModules } = require('react-native');
+          NativeModules?.WSGForegroundService?.markEventProcessedNative?.(eventId, true)?.catch?.(() => {});
+        } catch {}
+      }
+      return false;
+    }
+
+    const rawTimestamp =
+      rawPayload.timestamp ||
+      (rawPayload.data && rawPayload.data.timestamp) ||
+      null;
+    if (rawTimestamp) {
+      const parsedMs = typeof rawTimestamp === 'number' ? rawTimestamp : Date.parse(String(rawTimestamp));
+      const MIN_VALID_WALL_CLOCK_MS = 1577836800000; // 2020-01-01T00:00:00Z (ignore monotonic ESP32 uptime epochs)
+      if (
+        Number.isFinite(parsedMs) &&
+        parsedMs >= MIN_VALID_WALL_CLOCK_MS &&
+        Date.now() - parsedMs > EmergencyPushServiceClass.MAX_PUSH_AGE_MS
+      ) {
+        logger.warn('EMERGENCY', `Ignoring expired push alert ${eventId} (${Math.round((Date.now() - parsedMs) / 60000)}m old)`);
+        return false;
+      }
+    }
+
     // Deduplicate: If this event was already processed, avoid duplicate ringing/notifications
     if (this.processedEventIds.has(eventId)) {
       logger.warn('EMERGENCY', `Ignoring duplicate emergency event: ${eventId}`);
@@ -74,6 +117,12 @@ class EmergencyPushServiceClass {
       return false; // Deduplicated
     }
     this.markEventProcessed(eventId);
+    if (Platform.OS === 'android') {
+      try {
+        const { NativeModules } = require('react-native');
+        NativeModules?.WSGForegroundService?.markEventProcessedNative?.(eventId, false)?.catch?.(() => {});
+      } catch {}
+    }
 
     const deviceId =
       rawPayload.deviceId ||
@@ -205,9 +254,19 @@ class EmergencyPushServiceClass {
       }
 
       const Notifications = require('expo-notifications');
+      let projectId: string | undefined;
+      try {
+        const Constants = require('expo-constants')?.default;
+        projectId =
+          Constants?.expoConfig?.extra?.eas?.projectId ||
+          Constants?.easConfig?.projectId;
+      } catch {}
+
       let tokenData: any;
       try {
-        tokenData = await Notifications.getExpoPushTokenAsync();
+        tokenData = projectId
+          ? await Notifications.getExpoPushTokenAsync({ projectId })
+          : await Notifications.getExpoPushTokenAsync();
       } catch (tokenErr) {
         console.warn('[EmergencyPushService] Error getting Expo push token:', tokenErr);
         return null;
@@ -258,6 +317,7 @@ class EmergencyPushServiceClass {
 
       if (token) {
         await this.saveCurrentInstallationToken(token);
+        this.startPushTokenRefreshListener(deviceId);
       }
 
       return token;
@@ -341,6 +401,28 @@ class EmergencyPushServiceClass {
       deviceId,
       minutesOffline,
     });
+  }
+
+  public startPushTokenRefreshListener(deviceId: string = 'WSG-000001'): void {
+    if (Platform.OS === 'web' || this.tokenRefreshSub) return;
+    try {
+      const Notifications = require('expo-notifications');
+      if (typeof Notifications.addPushTokenListener === 'function') {
+        this.tokenRefreshSub = Notifications.addPushTokenListener(() => {
+          logger.info('EMERGENCY', 'Device push token rotated; re-registering Expo token cleanly');
+          this.registerForPushNotifications(deviceId).catch(() => {});
+        });
+      }
+    } catch {}
+  }
+
+  public stopPushTokenRefreshListener(): void {
+    try {
+      if (this.tokenRefreshSub && typeof this.tokenRefreshSub.remove === 'function') {
+        this.tokenRefreshSub.remove();
+      }
+    } catch {}
+    this.tokenRefreshSub = null;
   }
 
   private async saveCurrentInstallationToken(token: string): Promise<void> {

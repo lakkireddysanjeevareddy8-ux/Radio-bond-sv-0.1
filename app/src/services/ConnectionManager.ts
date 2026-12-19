@@ -178,11 +178,18 @@ class ConnectionManagerClass {
       }
     });
 
-    // 5. Wire AppState resume listener
+    // 5. Wire AppState resume listener & native single-owner BLE handover
     AppState.addEventListener('change', async (nextState) => {
       if (nextState === 'active') {
         logger.info('CONN_MGR', 'App resumed to foreground: checking BLE connection health');
         console.log('[ConnectionManager] App resumed to foreground');
+
+        try {
+          if (Platform.OS === 'android') {
+            require('react-native').NativeModules?.WSGForegroundService?.setJsBleActive?.(true)?.catch?.(() => {});
+          }
+          require('./PendingAckQueueService').PendingAckQueueService?.flushPending?.().catch?.(() => {});
+        } catch {}
 
         const activeDev = this.connectedDevice || this.lastConnectedDevice;
         if (!activeDev || !activeDev.id) return;
@@ -242,8 +249,13 @@ class ConnectionManagerClass {
           }
         }
       } else {
-        // App backgrounded: pause slow retries
+        // App backgrounded: pause slow JS retries and hand BLE background watch to Android FGS if armed
         this.cancelSlowRetryTimer();
+        try {
+          if (Platform.OS === 'android' && (this.connectedDevice || this.lastConnectedDevice) && !this.isManualDisconnect) {
+            require('react-native').NativeModules?.WSGForegroundService?.setJsBleActive?.(false)?.catch?.(() => {});
+          }
+        } catch {}
       }
     });
   }
@@ -485,6 +497,8 @@ class ConnectionManagerClass {
     BluetoothService.ensureSessionAndMonitoring(connInfo).catch((err) => {
       logger.warn('CONN_MGR', `ensureSessionAndMonitoring note for ${devId}`, logger.serializeError(err));
     });
+
+    this.syncNativeMonitoringConfig(connInfo, true).catch(() => {});
 
     return session;
   }
@@ -888,7 +902,54 @@ class ConnectionManagerClass {
     storage.setJSON('wsg_last_connected_device_meta', null as any).catch(() => {});
     storage.setJSON('wsg_manual_disconnect', false).catch(() => {});
     useConnectionStore.setState({ lastConnectedDeviceId: null, connectedDevice: null });
+
+    try {
+      require('./EmergencyPushService').EmergencyPushService?.stopPushTokenRefreshListener?.();
+      if (Platform.OS === 'android') {
+        require('react-native').NativeModules?.WSGForegroundService?.clearSessionAndStop?.()?.catch?.(() => {});
+      }
+    } catch {}
+
     this.transitionTo('IDLE', reason);
+  }
+
+  private async syncNativeMonitoringConfig(connInfo: ConnectedDeviceInfo, armedEnabled: boolean): Promise<void> {
+    if (Platform.OS !== 'android') return;
+    try {
+      const wsgFg = require('react-native').NativeModules?.WSGForegroundService;
+      if (!wsgFg || typeof wsgFg.configureMonitoring !== 'function') return;
+
+      const { useAppStore } = require('../store/useAppStore');
+      const { supabase } = require('./supabaseClient');
+      const user = useAppStore.getState()?.user;
+      let accessToken: string | null = null;
+      let expiresAt = 0;
+      try {
+        const sessRes = await supabase.auth.getSession();
+        accessToken = sessRes?.data?.session?.access_token || null;
+        expiresAt = Number(sessRes?.data?.session?.expires_at || 0);
+      } catch {}
+
+      const supaUrl = (process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim() || null;
+      const supaAnon = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim() || null;
+      const control = this.canCurrentUserControlDevice(connInfo.logicalDeviceId || connInfo.id);
+
+      await wsgFg.configureMonitoring(
+        armedEnabled,
+        connInfo.logicalDeviceId || connInfo.id,
+        connInfo.id,
+        connInfo.name,
+        connInfo.room || 'Washroom',
+        control.allowed,
+        supaUrl,
+        supaAnon,
+        accessToken,
+        user?.id || null,
+        user?.email || null,
+        expiresAt
+      );
+      await wsgFg.setJsBleActive?.(true);
+    } catch {}
   }
 
   /**

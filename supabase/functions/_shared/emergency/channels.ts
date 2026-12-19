@@ -97,6 +97,7 @@ export class ExpoPushNotificationChannel implements EmergencyDeliveryChannel {
             body: msg.body,
             sound: msg.isTest ? 'default' : 'emergency_siren.wav',
             priority: 'high',
+            ttl: 900,
             channelId: 'emergency_alerts_v2',
             categoryIdentifier: 'emergency',
             _displayInForeground: true,

@@ -60,9 +60,134 @@ function registerWSGForegroundPackage(contents, language = 'kt') {
   return updated;
 }
 
+function applyWSGManifestMods(manifest) {
+  if (!manifest || !manifest.application || !manifest.application[0]) {
+    return manifest;
+  }
+
+  const mainApplication = manifest.application[0];
+
+  // Ensure required permissions
+  const permissions = manifest['uses-permission'] || [];
+  const requiredPermissions = [
+    'android.permission.FOREGROUND_SERVICE',
+    'android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE',
+    'android.permission.WAKE_LOCK',
+    'android.permission.USE_FULL_SCREEN_INTENT',
+    'android.permission.POST_NOTIFICATIONS',
+    'android.permission.VIBRATE',
+    'android.permission.RECEIVE_BOOT_COMPLETED',
+    'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+  ];
+
+  requiredPermissions.forEach((permName) => {
+    if (!permissions.some((p) => p.$ && p.$['android:name'] === permName)) {
+      permissions.push({
+        $: { 'android:name': permName },
+      });
+    }
+  });
+  manifest['uses-permission'] = permissions;
+
+  // Service definition: WSGConnectedDeviceService
+  if (!mainApplication.service) {
+    mainApplication.service = [];
+  }
+
+  const serviceName = 'com.sanjuamazing.app.WSGConnectedDeviceService';
+  if (!mainApplication.service.some((s) => s.$ && (s.$['android:name'] === serviceName || s.$['android:name'] === '.WSGConnectedDeviceService'))) {
+    mainApplication.service.push({
+      $: {
+        'android:name': '.WSGConnectedDeviceService',
+        'android:enabled': 'true',
+        'android:exported': 'false',
+        'android:foregroundServiceType': 'connectedDevice',
+        'android:stopWithTask': 'false',
+      },
+    });
+  }
+
+  // Broadcast receiver for reboot, app upgrade & Bluetooth restore
+  if (!mainApplication.receiver) {
+    mainApplication.receiver = [];
+  }
+  const receiverName = 'com.sanjuamazing.app.WSGBootReceiver';
+  const existingBoot = mainApplication.receiver.find(
+    (r) => r.$ && (r.$['android:name'] === receiverName || r.$['android:name'] === '.WSGBootReceiver')
+  );
+  const bootActions = [
+    { $: { 'android:name': 'android.intent.action.BOOT_COMPLETED' } },
+    { $: { 'android:name': 'android.intent.action.QUICKBOOT_POWERON' } },
+    { $: { 'android:name': 'android.intent.action.MY_PACKAGE_REPLACED' } },
+    { $: { 'android:name': 'android.bluetooth.adapter.action.STATE_CHANGED' } },
+  ];
+  if (!existingBoot) {
+    mainApplication.receiver.push({
+      $: {
+        'android:name': '.WSGBootReceiver',
+        'android:enabled': 'true',
+        'android:exported': 'false',
+      },
+      'intent-filter': [{ action: bootActions }],
+    });
+  } else {
+    existingBoot['intent-filter'] = [{ action: bootActions }];
+  }
+
+  // Broadcast receiver for native lock-screen & heads-up notification action buttons
+  const notifActionReceiverName = 'com.sanjuamazing.app.WSGNotificationActionReceiver';
+  if (
+    !mainApplication.receiver.some(
+      (r) => r.$ && (r.$['android:name'] === notifActionReceiverName || r.$['android:name'] === '.WSGNotificationActionReceiver')
+    )
+  ) {
+    mainApplication.receiver.push({
+      $: {
+        'android:name': '.WSGNotificationActionReceiver',
+        'android:enabled': 'true',
+        'android:exported': 'false',
+      },
+    });
+  }
+
+  // Register EmergencyAlertActivity
+  if (!mainApplication.activity) {
+    mainApplication.activity = [];
+  }
+  const emergencyActivityName = 'com.sanjuamazing.app.EmergencyAlertActivity';
+  if (!mainApplication.activity.some((a) => a.$ && (a.$['android:name'] === emergencyActivityName || a.$['android:name'] === '.EmergencyAlertActivity'))) {
+    mainApplication.activity.push({
+      $: {
+        'android:name': '.EmergencyAlertActivity',
+        'android:exported': 'false',
+        'android:launchMode': 'singleTask',
+        'android:excludeFromRecents': 'true',
+        'android:showWhenLocked': 'true',
+        'android:turnScreenOn': 'true',
+        'android:showForAllUsers': 'true',
+        'android:theme': '@android:style/Theme.Material.NoActionBar.Fullscreen',
+      },
+    });
+  }
+
+  // Configure MainActivity for lock-screen alerts
+  const activities = mainApplication.activity || [];
+  const mainActivity = activities.find(
+    (a) => a.$ && (a.$['android:name'] === '.MainActivity' || a.$['android:name'] === 'com.sanjuamazing.app.MainActivity')
+  );
+  if (mainActivity) {
+    mainActivity.$['android:showWhenLocked'] = 'true';
+    mainActivity.$['android:turnScreenOn'] = 'true';
+    mainActivity.$['android:showForAllUsers'] = 'true';
+  }
+
+  return manifest;
+}
+
 /**
  * Expo Config Plugin for WSG-01 connectedDevice Android Foreground Service & Full-Screen Emergency Alert
  * - Registers WSGConnectedDeviceService in AndroidManifest with foregroundServiceType="connectedDevice"
+ * - Registers WSGBootReceiver (boot, package replace, Bluetooth state change) & WSGNotificationActionReceiver
  * - Registers EmergencyAlertActivity in AndroidManifest with showWhenLocked="true", turnScreenOn="true", excludeFromRecents="true"
  * - Injects USE_FULL_SCREEN_INTENT, POST_NOTIFICATIONS, VIBRATE, WAKE_LOCK permissions
  * - Automatically injects native Kotlin source files and raw siren audio resources during prebuild
@@ -70,102 +195,7 @@ function registerWSGForegroundPackage(contents, language = 'kt') {
 module.exports = function withWSGForegroundService(config) {
   // 1. AndroidManifest modifications
   config = withAndroidManifest(config, (config) => {
-    const mainApplication = config.modResults.manifest.application[0];
-
-    // Ensure required permissions
-    const permissions = config.modResults.manifest['uses-permission'] || [];
-    const requiredPermissions = [
-      'android.permission.FOREGROUND_SERVICE',
-      'android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE',
-      'android.permission.WAKE_LOCK',
-      'android.permission.USE_FULL_SCREEN_INTENT',
-      'android.permission.POST_NOTIFICATIONS',
-      'android.permission.VIBRATE',
-      'android.permission.RECEIVE_BOOT_COMPLETED',
-      'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
-    ];
-
-    requiredPermissions.forEach((permName) => {
-      if (!permissions.some((p) => p.$['android:name'] === permName)) {
-        permissions.push({
-          $: { 'android:name': permName },
-        });
-      }
-    });
-    config.modResults.manifest['uses-permission'] = permissions;
-
-    // Service definition: WSGConnectedDeviceService
-    if (!mainApplication.service) {
-      mainApplication.service = [];
-    }
-
-    const serviceName = 'com.sanjuamazing.app.WSGConnectedDeviceService';
-    if (!mainApplication.service.some((s) => s.$['android:name'] === serviceName || s.$['android:name'] === '.WSGConnectedDeviceService')) {
-      mainApplication.service.push({
-        $: {
-          'android:name': '.WSGConnectedDeviceService',
-          'android:enabled': 'true',
-          'android:exported': 'false',
-          'android:foregroundServiceType': 'connectedDevice',
-          'android:stopWithTask': 'false',
-        },
-      });
-    }
-
-    // Broadcast receiver for device reboot
-    if (!mainApplication.receiver) {
-      mainApplication.receiver = [];
-    }
-    const receiverName = 'com.sanjuamazing.app.WSGBootReceiver';
-    if (!mainApplication.receiver.some((r) => r.$['android:name'] === receiverName || r.$['android:name'] === '.WSGBootReceiver')) {
-      mainApplication.receiver.push({
-        $: {
-          'android:name': '.WSGBootReceiver',
-          'android:enabled': 'true',
-          'android:exported': 'false',
-        },
-        'intent-filter': [
-          {
-            action: [
-              { $: { 'android:name': 'android.intent.action.BOOT_COMPLETED' } },
-              { $: { 'android:name': 'android.intent.action.QUICKBOOT_POWERON' } },
-            ],
-          },
-        ],
-      });
-    }
-
-    // Register EmergencyAlertActivity
-    if (!mainApplication.activity) {
-      mainApplication.activity = [];
-    }
-    const emergencyActivityName = 'com.sanjuamazing.app.EmergencyAlertActivity';
-    if (!mainApplication.activity.some((a) => a.$['android:name'] === emergencyActivityName || a.$['android:name'] === '.EmergencyAlertActivity')) {
-      mainApplication.activity.push({
-        $: {
-          'android:name': '.EmergencyAlertActivity',
-          'android:exported': 'false',
-          'android:launchMode': 'singleTask',
-          'android:excludeFromRecents': 'true',
-          'android:showWhenLocked': 'true',
-          'android:turnScreenOn': 'true',
-          'android:showForAllUsers': 'true',
-          'android:theme': '@android:style/Theme.Material.NoActionBar.Fullscreen',
-        },
-      });
-    }
-
-    // Configure MainActivity for lock-screen alerts
-    const activities = mainApplication.activity || [];
-    const mainActivity = activities.find(
-      (a) => a.$['android:name'] === '.MainActivity' || a.$['android:name'] === 'com.sanjuamazing.app.MainActivity'
-    );
-    if (mainActivity) {
-      mainActivity.$['android:showWhenLocked'] = 'true';
-      mainActivity.$['android:turnScreenOn'] = 'true';
-      mainActivity.$['android:showForAllUsers'] = 'true';
-    }
-
+    applyWSGManifestMods(config.modResults.manifest);
     return config;
   });
 
@@ -236,3 +266,4 @@ module.exports = function withWSGForegroundService(config) {
 };
 
 module.exports.registerWSGForegroundPackage = registerWSGForegroundPackage;
+module.exports.applyWSGManifestMods = applyWSGManifestMods;

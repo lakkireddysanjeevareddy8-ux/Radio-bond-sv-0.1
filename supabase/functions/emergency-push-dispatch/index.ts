@@ -201,6 +201,14 @@ export async function handleEmergencyPushDispatch(
 
     const trigger = String(record.trigger || record.source || 'EMERGENCY');
     const timestamp = record.detected_at || record.created_at || record.event_time || new Date().toISOString();
+    const parsedTsMs = Date.parse(timestamp);
+    const MIN_WALL_CLOCK_MS = 1577836800000; // 2020-01-01T00:00:00Z
+    if (Number.isFinite(parsedTsMs) && parsedTsMs >= MIN_WALL_CLOCK_MS && Date.now() - parsedTsMs > 3600_000) {
+      return jsonResponse(
+        { message: 'Skipped expired emergency push (>60 minutes old)', deviceId, eventId: rawEventId },
+        200
+      );
+    }
     const isCaregiverTest = Boolean(
       trigger === 'CAREGIVER_TEST' ||
         record.metadata?.caregiver_test_mode === true
@@ -380,7 +388,9 @@ export async function handleEmergencyPushDispatch(
           body: msgBody,
           sound: isTest ? 'default' : 'emergency_siren.wav',
           priority: 'high',
+          ttl: 900,
           channelId: 'emergency_alerts_v2',
+          categoryIdentifier: 'emergency',
           data: {
             type: 'WSG01_EMERGENCY',
             eventId: resolvedEventUuid || rawEventId,
