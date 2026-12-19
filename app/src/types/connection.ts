@@ -35,3 +35,30 @@ export type ConnectionManagerListener = (
   state: ConnectionManagerState,
   reason: string
 ) => void;
+
+export type ConnectivitySubState =
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'disconnected'
+  | 'degraded'
+  | 'unknown';
+
+export type MonitoringReadiness = 'ready' | 'degraded' | 'offline' | 'unknown';
+
+export interface ConnectivityDiagnosticsSnapshot {
+  bleState: ConnectivitySubState;
+  gadgetWifiState: ConnectivitySubState;
+  gadgetCloudState: ConnectivitySubState;
+  phoneInternetState: 'connected' | 'disconnected' | 'unknown';
+  monitoringReadiness: MonitoringReadiness;
+  lastBleSuccessAt: number | null;
+  lastCloudHeartbeatAt: number | null;
+  bleRssi: number | null;
+  reconnectAttempts: number;
+  lastCommandRttMs: number | null;
+  lastWifiFailureReason: string | null;
+  firmwareVersion: string | null;
+  protocolVersion: number | null;
+  protocolCompatible: boolean | null;
+}

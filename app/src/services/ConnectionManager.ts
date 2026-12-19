@@ -5,6 +5,9 @@ import { useConnectionStore } from '../store/useConnectionStore';
 import {
   ConnectedDeviceInfo,
   ConnectionManagerState,
+  ConnectivityDiagnosticsSnapshot,
+  ConnectivitySubState,
+  MonitoringReadiness,
 } from '../types/connection';
 import { useAppStore } from '../store/useAppStore';
 import { useDeviceStore } from '../store/useDeviceStore';
@@ -33,8 +36,22 @@ class ConnectionManagerClass {
   private readonly MAX_RECONNECT_ATTEMPTS = 10;
   private isManualDisconnect: boolean = false;
 
-  // Guard against double connects
+  // Guard against double connects & stale callbacks
   private inFlightConnectPromise: Promise<ConnectedBleSession> | null = null;
+  private inFlightDeviceId: string | null = null;
+  private connectionEpoch: number = 0;
+
+  // Structured diagnostics (never contains credentials, passwords, or device tokens)
+  private lastBleSuccessAt: number | null = null;
+  private lastCloudHeartbeatAt: number | null = null;
+  private cloudStateOverride: ConnectivitySubState | null = null;
+  private bleRssi: number | null = null;
+  private totalReconnectAttempts: number = 0;
+  private lastCommandRttMs: number | null = null;
+  private lastWifiFailureReason: string | null = null;
+  private firmwareVersion: string | null = null;
+  private protocolVersion: number | null = null;
+  private protocolCompatible: boolean | null = null;
 
   // Listeners
   private listeners: Set<ConnectionManagerListener> = new Set();
@@ -52,6 +69,16 @@ class ConnectionManagerClass {
       return intervals[idx];
     }
     return Math.min(30, Math.pow(2, Math.max(0, attempt - 1)));
+  }
+
+  /**
+   * Returns bounded exponential backoff with deterministic upper cap and up to 20% negative jitter
+   * to prevent synchronized reconnect storms while honoring maximum backoff ceilings.
+   */
+  public getJitteredBackoffDelayMs(attempt: number, mode: 'standard' | 'progressive' = 'standard'): number {
+    const baseMs = this.getBackoffDelay(attempt, mode) * 1000;
+    const jitterFactor = 1 - Math.random() * 0.2; // [0.80, 1.00]
+    return Math.max(500, Math.round(baseMs * jitterFactor));
   }
 
   /**
@@ -112,6 +139,7 @@ class ConnectionManagerClass {
             if (isAlive) {
               const session = await this.executeConnect(target, { isReconnect: true });
               this.activeSession = session;
+              this.lastBleSuccessAt = Date.now();
               this.transitionTo('CONNECTED', 'Verified existing BLE connection on cold boot');
               return;
             }
@@ -167,6 +195,7 @@ class ConnectionManagerClass {
             const session = this.activeSession || BluetoothService.getActiveSession();
             if (session) {
               this.activeSession = session;
+              this.lastBleSuccessAt = Date.now();
               BluetoothService.startDeviceEventMonitoring(session);
               BluetoothService.sendCommand(session, { cmd: 'GET_STATUS' }).catch(() => {});
             }
@@ -194,6 +223,7 @@ class ConnectionManagerClass {
             const session = this.activeSession || BluetoothService.getActiveSession();
             if (session) {
               this.activeSession = session;
+              this.lastBleSuccessAt = Date.now();
               BluetoothService.startDeviceEventMonitoring(session);
             }
             this.transitionTo('CONNECTED', 'Verified connection on foreground resume');
@@ -275,9 +305,19 @@ class ConnectionManagerClass {
 
     // 2. Guard against concurrent in-flight connection operations
     if (this.inFlightConnectPromise) {
-      logger.info('CONN_MGR', `Connection handshake already in-flight, awaiting completion for ${devId}`);
-      console.log(`[ConnectionManager] Awaiting existing in-flight connection promise for ${devId}`);
-      return await this.inFlightConnectPromise;
+      if (this.inFlightDeviceId === devId) {
+        logger.info('CONN_MGR', `Connection handshake already in-flight, awaiting completion for ${devId}`);
+        console.log(`[ConnectionManager] Awaiting existing in-flight connection promise for ${devId}`);
+        return await this.inFlightConnectPromise;
+      }
+      // Different target device requested -> supersede stale in-flight handshake cleanly
+      logger.info('CONN_MGR', `Superseding stale in-flight connect (${this.inFlightDeviceId}) for ${devId}`);
+      this.connectionEpoch++;
+      if (this.inFlightDeviceId) {
+        this.cancelDeviceConnection(this.inFlightDeviceId).catch(() => {});
+      }
+      this.inFlightConnectPromise = null;
+      this.inFlightDeviceId = null;
     }
 
     if (!options?.isReconnect) {
@@ -288,9 +328,16 @@ class ConnectionManagerClass {
       this.reconnectAttempt = 0;
     }
 
-    this.inFlightConnectPromise = (async () => {
+    const connectEpoch = ++this.connectionEpoch;
+    this.inFlightDeviceId = devId;
+
+    let currentPromise!: Promise<ConnectedBleSession>;
+    currentPromise = (async () => {
       // 3. Verify Bluetooth is turned on
       const btAvailable = await BluetoothService.isBluetoothAvailable();
+      if (connectEpoch !== this.connectionEpoch) {
+        throw new Error('CONNECTION_SUPERSEDED');
+      }
       if (!btAvailable) {
         this.transitionTo('BLUETOOTH_OFF', 'Cannot connect: Bluetooth is turned off');
         throw new Error('BLUETOOTH_DISABLED');
@@ -300,20 +347,28 @@ class ConnectionManagerClass {
       this.transitionTo(nextState, `Connecting to "${devName}" (${devId})`);
 
       try {
-        const session = await this.executeConnect(device, options);
+        const session = await this.executeConnect(device, { ...options, epoch: connectEpoch });
         return session;
       } catch (err: any) {
+        if (connectEpoch !== this.connectionEpoch || err?.message === 'CONNECTION_SUPERSEDED') {
+          logger.info('CONN_MGR', `Ignored stale connect error for ${devId} (epoch superseded)`);
+          throw err;
+        }
         logger.error('CONN_MGR', `Connection failed for ${devId}`, logger.serializeError(err));
         if (!options?.isReconnect) {
           this.transitionTo('FAILED', err.message || 'Connection failed');
         }
         throw err;
       } finally {
-        this.inFlightConnectPromise = null;
+        if (this.inFlightConnectPromise === currentPromise) {
+          this.inFlightConnectPromise = null;
+          this.inFlightDeviceId = null;
+        }
       }
     })();
 
-    return await this.inFlightConnectPromise;
+    this.inFlightConnectPromise = currentPromise;
+    return await currentPromise;
   }
 
   /**
@@ -321,10 +376,11 @@ class ConnectionManagerClass {
    */
   private async executeConnect(
     device: DiscoveredBleDevice | ConnectedDeviceInfo,
-    options?: { isReconnect?: boolean }
+    options?: { isReconnect?: boolean; epoch?: number }
   ): Promise<ConnectedBleSession> {
     const devId = device.id;
     const devName = device.name || 'WSG-01 Device';
+    const expectedEpoch = options?.epoch ?? this.connectionEpoch;
 
     // Clean up any other open session if switching to another device
     if (this.activeSession && this.activeSession.device?.id !== devId) {
@@ -373,7 +429,18 @@ class ConnectionManagerClass {
       }
     }
 
+    if (expectedEpoch !== this.connectionEpoch || this.isManualDisconnect) {
+      try {
+        BluetoothService.disconnect(session);
+      } catch {}
+      throw new Error('CONNECTION_SUPERSEDED');
+    }
+
     this.activeSession = session;
+    this.lastBleSuccessAt = Date.now();
+    if (typeof (session.device?.rssi ?? device.rssi) === 'number') {
+      this.bleRssi = session.device?.rssi ?? device.rssi ?? null;
+    }
 
     // Attach disconnect listener guarded against duplicate registration
     this.attachDisconnectListener(session);
@@ -430,6 +497,9 @@ class ConnectionManagerClass {
     logger.info('CONN_MGR', `disconnect requested: ${reason}`);
     console.log(`[ConnectionManager] disconnect requested: ${reason}`);
 
+    this.connectionEpoch++;
+    this.inFlightConnectPromise = null;
+    this.inFlightDeviceId = null;
     this.isManualDisconnect = true;
     storage.setJSON('wsg_manual_disconnect', true).catch(() => {});
     this.cancelReconnectTimer();
@@ -505,6 +575,12 @@ class ConnectionManagerClass {
     logger.warn('CONN_MGR', `handleBleDisconnect for ${deviceId}: ${reason} (manual=${this.isManualDisconnect})`);
     console.log(`[ConnectionManager] handleBleDisconnect: ${deviceId} (${reason}) [manual=${this.isManualDisconnect}]`);
 
+    const activeId = this.activeSession?.device?.id || this.connectedDevice?.id;
+    if (activeId && deviceId && activeId !== deviceId) {
+      logger.info('CONN_MGR', `Ignored stale disconnect callback for ${deviceId}; active device is ${activeId}`);
+      return;
+    }
+
     if (this.isManualDisconnect) {
       this.cancelReconnectTimer();
       this.cancelSlowRetryTimer();
@@ -535,6 +611,7 @@ class ConnectionManagerClass {
     }
 
     this.reconnectAttempt++;
+    this.totalReconnectAttempts++;
     if (this.reconnectAttempt > this.MAX_RECONNECT_ATTEMPTS) {
       logger.warn('CONN_MGR', `Auto-reconnect stopped: Exceeded max ${this.MAX_RECONNECT_ATTEMPTS} attempts`);
       this.transitionTo('FAILED', `Auto-reconnect failed after ${this.MAX_RECONNECT_ATTEMPTS} attempts`);
@@ -542,9 +619,9 @@ class ConnectionManagerClass {
       return;
     }
 
-    // Exponential backoff delay calculation
-    const delaySec = this.getBackoffDelay(this.reconnectAttempt);
-    const delayMs = delaySec * 1000;
+    // Bounded exponential backoff with negative-up-to-zero jitter (<= base cap)
+    const delayMs = this.getJitteredBackoffDelayMs(this.reconnectAttempt);
+    const delaySec = Math.round((delayMs / 1000) * 10) / 10;
 
     // Deduplicate transitions: only transition if not already in RECONNECTING to avoid notification/sound churn
     if (this.state !== 'RECONNECTING') {
@@ -769,9 +846,190 @@ class ConnectionManagerClass {
   }
 
   /**
+   * Clears all BLE sessions, pending reconnect timers, cached target device metadata,
+   * and diagnostics cleanly when signing out or switching user accounts.
+   */
+  public async resetForAccountSwitch(reason: string = 'Account changed or signed out'): Promise<void> {
+    logger.info('CONN_MGR', `resetForAccountSwitch: ${reason}`);
+    this.connectionEpoch++;
+    this.inFlightConnectPromise = null;
+    this.inFlightDeviceId = null;
+    this.cancelReconnectTimer();
+    this.cancelSlowRetryTimer();
+    this.reconnectAttempt = 0;
+    this.isManualDisconnect = false;
+
+    const oldSession = this.activeSession;
+    const oldDevId = this.connectedDevice?.id;
+    this.activeSession = null;
+    this.connectedDevice = null;
+    this.lastConnectedDevice = null;
+    this.lastBleSuccessAt = null;
+    this.lastCloudHeartbeatAt = null;
+    this.cloudStateOverride = null;
+    this.bleRssi = null;
+    this.totalReconnectAttempts = 0;
+    this.lastCommandRttMs = null;
+    this.lastWifiFailureReason = null;
+    this.firmwareVersion = null;
+    this.protocolVersion = null;
+    this.protocolCompatible = null;
+
+    BluetoothService.stopDeviceEventMonitoring();
+    if (oldSession) {
+      try {
+        BluetoothService.disconnect(oldSession);
+      } catch {}
+    } else if (oldDevId) {
+      await this.cancelDeviceConnection(oldDevId);
+    }
+
+    storage.setItem('wsg_last_connected_device_id', '').catch(() => {});
+    storage.setJSON('wsg_last_connected_device_meta', null as any).catch(() => {});
+    storage.setJSON('wsg_manual_disconnect', false).catch(() => {});
+    useConnectionStore.setState({ lastConnectedDeviceId: null, connectedDevice: null });
+    this.transitionTo('IDLE', reason);
+  }
+
+  /**
+   * Enforces ownership boundaries on BLE provisioning & device control:
+   * Caregivers (SHARED_VIEWER / isShared) can monitor telemetry/alerts but cannot provision Wi-Fi
+   * or claim another owner's gadget.
+   */
+  public canCurrentUserControlDevice(deviceId?: string): { allowed: boolean; reason?: string } {
+    try {
+      const devStore = useDeviceStore.getState();
+      const targetId = deviceId || this.connectedDevice?.logicalDeviceId || this.connectedDevice?.id || devStore.activeDeviceId;
+      if (!targetId) return { allowed: true };
+      const match = devStore.devices.find((d) => d.deviceId === targetId);
+      if (match && (match.isShared === true || match.userRole === 'SHARED_VIEWER')) {
+        return {
+          allowed: false,
+          reason: 'Caregiver access is read-only for device provisioning and ownership controls.',
+        };
+      }
+    } catch {}
+    return { allowed: true };
+  }
+
+  public recordBleSuccess(rssi?: number): void {
+    this.lastBleSuccessAt = Date.now();
+    if (typeof rssi === 'number' && Number.isFinite(rssi)) {
+      this.bleRssi = rssi;
+    }
+  }
+
+  public recordRssi(rssi: number): void {
+    if (typeof rssi === 'number' && Number.isFinite(rssi)) {
+      this.bleRssi = rssi;
+    }
+  }
+
+  public recordCommandRtt(rttMs: number): void {
+    if (typeof rttMs === 'number' && Number.isFinite(rttMs) && rttMs >= 0) {
+      this.lastCommandRttMs = Math.round(rttMs);
+    }
+  }
+
+  public recordWifiFailure(reason: string | null): void {
+    this.lastWifiFailureReason = reason ? String(reason).slice(0, 160) : null;
+  }
+
+  public recordFirmwareInfo(fw?: string | null, protocol?: number | null, compatible: boolean = true): void {
+    if (fw) this.firmwareVersion = fw;
+    if (typeof protocol === 'number') this.protocolVersion = protocol;
+    this.protocolCompatible = compatible;
+  }
+
+  public recordCloudHeartbeat(timestampMs: number | null, explicitState?: ConnectivitySubState): void {
+    this.lastCloudHeartbeatAt = timestampMs;
+    this.cloudStateOverride = explicitState ?? null;
+  }
+
+  /**
+   * Returns honest, independent diagnostic states for BLE, Gadget Wi-Fi, Gadget Cloud,
+   * Phone Internet, and overall Monitoring Readiness without exposing credentials or PII.
+   */
+  public getDiagnostics(nowMs: number = Date.now()): ConnectivityDiagnosticsSnapshot {
+    const appState = useAppStore.getState();
+
+    const bleState: ConnectivitySubState =
+      this.state === 'CONNECTED'
+        ? 'connected'
+        : this.state === 'CONNECTING' || this.state === 'SCANNING' || this.state === 'CHECKING'
+        ? 'connecting'
+        : this.state === 'RECONNECTING'
+        ? 'reconnecting'
+        : this.state === 'UNKNOWN'
+        ? 'unknown'
+        : 'disconnected';
+
+    const gadgetWifiState: ConnectivitySubState =
+      appState.wifiStatus === 'CONNECTED'
+        ? 'connected'
+        : appState.wifiStatus === 'CONNECTING'
+        ? 'connecting'
+        : bleState === 'disconnected' && !this.lastCloudHeartbeatAt
+        ? 'unknown'
+        : 'disconnected';
+
+    const phoneInternetState: 'connected' | 'disconnected' | 'unknown' =
+      appState.supabaseStatus === 'CONNECTED'
+        ? 'connected'
+        : appState.supabaseStatus === 'DISCONNECTED'
+        ? 'disconnected'
+        : 'unknown';
+
+    let gadgetCloudState: ConnectivitySubState = this.cloudStateOverride || 'unknown';
+    if (!this.cloudStateOverride) {
+      if (this.lastCloudHeartbeatAt) {
+        const ageMs = Math.max(0, nowMs - this.lastCloudHeartbeatAt);
+        if (ageMs <= 90_000) gadgetCloudState = 'connected';
+        else if (ageMs <= 300_000) gadgetCloudState = 'degraded';
+        else gadgetCloudState = 'disconnected';
+      } else if (appState.esp32CloudStatus === 'CONNECTED') {
+        gadgetCloudState = 'connected';
+      } else {
+        gadgetCloudState = 'unknown';
+      }
+    }
+
+    const sensorFault = appState.radarStatus === 'FAULT' || appState.micStatus === 'FAULT';
+    let monitoringReadiness: MonitoringReadiness = 'unknown';
+    if (bleState === 'connected' || gadgetCloudState === 'connected') {
+      monitoringReadiness = sensorFault || appState.radarStatus === 'DEGRADED' ? 'degraded' : 'ready';
+    } else if (gadgetCloudState === 'degraded' || bleState === 'reconnecting' || bleState === 'connecting') {
+      monitoringReadiness = 'degraded';
+    } else if (
+      bleState === 'disconnected' &&
+      (gadgetCloudState === 'disconnected' || (gadgetWifiState === 'disconnected' && !this.lastCloudHeartbeatAt))
+    ) {
+      monitoringReadiness = 'offline';
+    }
+
+    return {
+      bleState,
+      gadgetWifiState,
+      gadgetCloudState,
+      phoneInternetState,
+      monitoringReadiness,
+      lastBleSuccessAt: this.lastBleSuccessAt,
+      lastCloudHeartbeatAt: this.lastCloudHeartbeatAt,
+      bleRssi: this.bleRssi,
+      reconnectAttempts: this.totalReconnectAttempts,
+      lastCommandRttMs: this.lastCommandRttMs,
+      lastWifiFailureReason: this.lastWifiFailureReason,
+      firmwareVersion: this.firmwareVersion,
+      protocolVersion: this.protocolVersion,
+      protocolCompatible: this.protocolCompatible,
+    };
+  }
+
+  /**
    * Resets internal state for unit testing purposes.
    */
   public resetForTesting(): void {
+    this.connectionEpoch++;
     this.cancelReconnectTimer();
     this.cancelSlowRetryTimer();
     this.state = 'IDLE';
@@ -781,6 +1039,17 @@ class ConnectionManagerClass {
     this.reconnectAttempt = 0;
     this.isManualDisconnect = false;
     this.inFlightConnectPromise = null;
+    this.inFlightDeviceId = null;
+    this.lastBleSuccessAt = null;
+    this.lastCloudHeartbeatAt = null;
+    this.cloudStateOverride = null;
+    this.bleRssi = null;
+    this.totalReconnectAttempts = 0;
+    this.lastCommandRttMs = null;
+    this.lastWifiFailureReason = null;
+    this.firmwareVersion = null;
+    this.protocolVersion = null;
+    this.protocolCompatible = null;
     this.listeners.clear();
   }
 

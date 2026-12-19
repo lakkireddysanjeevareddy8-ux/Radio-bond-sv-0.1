@@ -1,6 +1,64 @@
-const { withAndroidManifest, withDangerousMod } = require('@expo/config-plugins');
+const { withAndroidManifest, withDangerousMod, withMainApplication } = require('@expo/config-plugins');
 const fs = require('fs');
 const path = require('path');
+
+/**
+ * Idempotently registers WSGForegroundPackage inside Android MainApplication (.kt or .java)
+ * so Expo prebuild and EAS native Android builds always wire NativeModules.WSGForegroundService.
+ */
+function registerWSGForegroundPackage(contents, language = 'kt') {
+  if (!contents || typeof contents !== 'string') {
+    return contents;
+  }
+
+  let updated = contents;
+
+  // Ensure package import exists if MainApplication uses a different package name
+  if (
+    !updated.includes('com.sanjuamazing.app.WSGForegroundPackage') &&
+    !/package\s+com\.sanjuamazing\.app\b/.test(updated)
+  ) {
+    const pkgMatch = updated.match(/^(package\s+[^\r\n;]+;?\r?\n)/m);
+    if (pkgMatch) {
+      const importLine =
+        language === 'java'
+          ? 'import com.sanjuamazing.app.WSGForegroundPackage;\n'
+          : 'import com.sanjuamazing.app.WSGForegroundPackage\n';
+      updated = updated.replace(pkgMatch[1], `${pkgMatch[1]}\n${importLine}`);
+    }
+  }
+
+  // Already registered -> preserve idempotency across repeated prebuild runs
+  if (/\bWSGForegroundPackage\s*\(/.test(updated)) {
+    return updated;
+  }
+
+  // Modern Expo SDK 50+ Kotlin MainApplication: PackageList(this).packages.apply { ... }
+  if (/PackageList\(this\)\.packages\.apply\s*\{/.test(updated)) {
+    return updated.replace(
+      /(PackageList\(this\)\.packages\.apply\s*\{[^\r\n]*\r?\n)/,
+      '$1          add(WSGForegroundPackage())\n'
+    );
+  }
+
+  // Older Kotlin MainApplication: override fun getPackages(): List<ReactPackage> { val packages = ... return packages }
+  if (/override\s+fun\s+getPackages\s*\(/.test(updated) && /return\s+packages\b/.test(updated)) {
+    return updated.replace(
+      /(\s*return\s+packages\b)/,
+      '\n          packages.add(WSGForegroundPackage())$1'
+    );
+  }
+
+  // Legacy Java MainApplication
+  if (/return\s+packages\s*;/.test(updated)) {
+    return updated.replace(
+      /(\s*return\s+packages\s*;)/,
+      '\n          packages.add(new WSGForegroundPackage());$1'
+    );
+  }
+
+  return updated;
+}
 
 /**
  * Expo Config Plugin for WSG-01 connectedDevice Android Foreground Service & Full-Screen Emergency Alert
@@ -111,7 +169,14 @@ module.exports = function withWSGForegroundService(config) {
     return config;
   });
 
-  // 2. Inject Native Kotlin files and raw audio resources into android project during prebuild
+  // 2. Register WSGForegroundPackage idempotently in MainApplication.kt / MainApplication.java
+  config = withMainApplication(config, (config) => {
+    const lang = config.modResults.language === 'java' ? 'java' : 'kt';
+    config.modResults.contents = registerWSGForegroundPackage(config.modResults.contents, lang);
+    return config;
+  });
+
+  // 3. Inject Native Kotlin files and raw audio resources into android project during prebuild
   config = withDangerousMod(config, [
     'android',
     async (config) => {
@@ -169,3 +234,5 @@ module.exports = function withWSGForegroundService(config) {
 
   return config;
 };
+
+module.exports.registerWSGForegroundPackage = registerWSGForegroundPackage;

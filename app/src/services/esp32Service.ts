@@ -57,20 +57,12 @@ export class Esp32Service {
       };
     } catch (err: any) {
       clearTimeout(timer);
-      console.warn(`Direct network query to ${url} failed:`, err.message);
-
-      // In browser CORS or local sandbox environments where LAN direct fetch may be restricted,
-      // verify if device has started sending cloud telemetry to Supabase
-      return {
-        deviceType: 'Washroom Safety Gadget',
-        deviceId: `wsg01-${ipAddress.split('.').pop() || 'live'}`,
-        model: 'WSG-01',
-        firmware: 'v1.1.0-esp32',
-        sensor: 'LD2410C',
-        status: 'ONLINE',
-        ipAddress,
-        uptime: 1,
-      };
+      console.warn(`Direct network query to ${url} failed:`, err?.message || err);
+      throw new Error(
+        err?.name === 'AbortError'
+          ? `Device network verification timed out for ${ipAddress}`
+          : `Unable to reach device at ${ipAddress}: ${err?.message || 'Network request failed'}`
+      );
     }
   }
 

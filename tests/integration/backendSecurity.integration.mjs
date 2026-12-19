@@ -155,6 +155,12 @@ async function run() {
       .eq('id', realEvtId);
     assert.ok(cgTamperOwnerErr.error, 'Caregiver must be blocked from tampering owner_user_id during acknowledgement');
 
+    const cgTamperLifecycleErr = await activeCg.client
+      .from('emergency_events')
+      .update({ status: 'responding', lifecycle_state: 'RESPONDING' })
+      .eq('id', realEvtId);
+    assert.ok(cgTamperLifecycleErr.error, 'Caregiver must be blocked from direct lifecycle transitions without authorized RPC');
+
     const { data: unchangedEvt } = await admin
       .from('emergency_events')
       .select('owner_user_id, device_id, status')

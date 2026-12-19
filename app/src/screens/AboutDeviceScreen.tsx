@@ -124,13 +124,11 @@ export const AboutDeviceScreen: React.FC = () => {
       return;
     }
     setPinging(true);
-    const start = Date.now();
     try {
-      await BluetoothService.sendCommand(session, { cmd: 'PING' });
-      const duration = Date.now() - start;
-      setPingResult(`Hardware PONG received in ${duration} ms`);
+      const res = await BluetoothService.pingDevice(session, 4000);
+      setPingResult(`Genuine Hardware PONG received in ${res.rttMs} ms`);
     } catch (err: any) {
-      setPingResult(`Ping error: ${err?.message || 'Timeout'}`);
+      setPingResult(`Ping failed: ${err?.message || 'Timeout waiting for PONG'}`);
     } finally {
       setPinging(false);
     }

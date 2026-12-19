@@ -8,7 +8,7 @@ import { useDeviceStore } from '../store/useDeviceStore';
 import { EmergencyPushService } from './EmergencyPushService';
 import { storage } from '../utils/storage';
 import { logger } from '../utils/logger';
-import { BleProtocol, parseBleMessage, BLE_UUIDS, BLE_ERROR_CODES } from './protocol';
+import { BleProtocol, parseBleMessage, BLE_UUIDS, BLE_ERROR_CODES, BLE_MAX_PAYLOAD } from './protocol';
 import { SecureTokenStorage } from '../utils/secureTokenStorage';
 
 export interface BleOtaHandler {
@@ -65,6 +65,9 @@ export type BluetoothErrorCode =
   | 'UNAUTHORIZED'
   | 'RATE_LIMITED'
   | 'TEST_TIMEOUT'
+  | 'BLE_PAYLOAD_TOO_LARGE'
+  | 'BLE_RESPONSE_TIMEOUT'
+  | 'BLE_WRITE_FAILED'
   | 'UNKNOWN_ERROR';
 
 export class BluetoothError extends Error {
@@ -110,6 +113,10 @@ export class BluetoothService {
   private static markerInitialized: boolean = false;
   private static otaHandler: BleOtaHandler | null = null;
   private static hardwareIdListeners: Set<(id: string) => void> = new Set();
+  private static commandQueueHead: Promise<any> = Promise.resolve();
+  private static highPriorityQueue: Array<() => Promise<void>> = [];
+  private static normalPriorityQueue: Array<() => Promise<void>> = [];
+  private static isDrainingQueue: boolean = false;
 
   /**
    * Registers a handler for OTA progress and status updates.
@@ -140,9 +147,63 @@ export class BluetoothService {
     };
   }
 
+  public static getNegotiatedPayloadLimit(session?: ConnectedBleSession | null): number {
+    const rawMtu = Number((session?.server as any)?.mtu ?? (session?.device?.rawDevice as any)?.mtu ?? 247);
+    if (Number.isFinite(rawMtu) && rawMtu >= 23) {
+      return Math.max(20, rawMtu - 3);
+    }
+    return BLE_MAX_PAYLOAD;
+  }
+
+  private static isEmergencyPriorityCmd(cmd?: string): boolean {
+    const upper = String(cmd || '').toUpperCase();
+    return (
+      upper === 'TEST_EMERGENCY' ||
+      upper === 'CANCEL_TEST' ||
+      upper === 'ACK_EMERGENCY' ||
+      upper === 'ACK'
+    );
+  }
+
+  private static enqueueBleOperation<T>(highPriority: boolean, op: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const task = async () => {
+        try {
+          const res = await op();
+          resolve(res);
+        } catch (err) {
+          reject(err);
+        }
+      };
+
+      if (highPriority) {
+        this.highPriorityQueue.push(task);
+      } else {
+        this.normalPriorityQueue.push(task);
+      }
+
+      if (!this.isDrainingQueue) {
+        this.isDrainingQueue = true;
+        this.commandQueueHead = (async () => {
+          try {
+            while (this.highPriorityQueue.length > 0 || this.normalPriorityQueue.length > 0) {
+              const nextTask = this.highPriorityQueue.shift() || this.normalPriorityQueue.shift();
+              if (nextTask) {
+                await nextTask();
+              }
+            }
+          } finally {
+            this.isDrainingQueue = false;
+          }
+        })();
+      }
+    });
+  }
+
   /**
    * Sends a JSON command to the WSG-01 device over BLE provisionChar (COMMAND characteristic).
-   * Masks any sensitive credentials (passwords) from logs.
+   * Serializes commands with emergency priority pre-emption, validates MTU byte limit,
+   * and masks any sensitive credentials (passwords/tokens) from logs.
    */
   public static async sendCommand(
     session: ConnectedBleSession | null | undefined,
@@ -191,27 +252,133 @@ export class BluetoothService {
     }
 
     const payload = JSON.stringify(commandCopy);
+    const payloadBytes = new TextEncoder().encode(payload).length;
+    const maxBytes = this.getNegotiatedPayloadLimit(targetSession);
+    if (payloadBytes > maxBytes) {
+      logger.error('BLE_CMD', `Command ${commandCopy.cmd} rejected: payload (${payloadBytes}B) exceeds MTU limit (${maxBytes}B)`);
+      throw new BluetoothError(
+        'BLE_PAYLOAD_TOO_LARGE',
+        `Command ${commandCopy.cmd} (${payloadBytes} bytes) exceeds negotiated BLE payload limit (${maxBytes} bytes).`
+      );
+    }
+
     const sanitized = { ...commandCopy };
     if ('pass' in sanitized) sanitized.pass = '***';
     if ('password' in sanitized) sanitized.password = '***';
     if ('token' in sanitized) sanitized.token = '***';
     if ('current_token' in sanitized) sanitized.current_token = '***';
     if ('new_token' in sanitized) sanitized.new_token = '***';
-    logger.info('BLE_CMD', `Writing command to ${targetSession.device.id}: ${commandCopy.cmd}`, sanitized);
+    logger.info('BLE_CMD', `Writing command to ${targetSession.device.id}: ${commandCopy.cmd} (${payloadBytes}B/${maxBytes}B)`, sanitized);
 
-    try {
-      const char = targetSession.provisionChar;
-      if (typeof char.writeValueWithResponse === 'function') {
-        await char.writeValueWithResponse(payload);
-      } else {
-        await char.writeValue(payload);
+    const highPriority = this.isEmergencyPriorityCmd(commandCopy.cmd);
+
+    return await this.enqueueBleOperation(highPriority, async () => {
+      try {
+        const char = targetSession.provisionChar;
+        if (typeof char.writeValueWithResponse === 'function') {
+          await char.writeValueWithResponse(payload);
+        } else {
+          await char.writeValue(payload);
+        }
+        logger.info('BLE_CMD', `Command ${commandCopy.cmd} write acknowledged by BLE stack`);
+        return true;
+      } catch (err: any) {
+        logger.error('BLE_CMD', `Failed to send command ${commandCopy.cmd}`, logger.serializeError(err));
+        throw err;
       }
-      logger.info('BLE_CMD', `Command ${commandCopy.cmd} sent successfully`);
-      return true;
-    } catch (err: any) {
-      logger.error('BLE_CMD', `Failed to send command ${commandCopy.cmd}`, logger.serializeError(err));
-      throw err;
+    });
+  }
+
+  /**
+   * Registers notification listeners BEFORE transmitting a BLE command and waits for
+   * a matching genuine firmware reply (preventing stale notifications from satisfying new requests
+   * and never treating characteristic write success alone as firmware execution confirmation).
+   */
+  public static async sendCommandAndWait(
+    session: ConnectedBleSession | null | undefined,
+    cmdObj: Record<string, any>,
+    matcher: (notification: any, source: 'event' | 'status') => boolean,
+    timeoutMs: number = 4500
+  ): Promise<{ ok: true; response: any; rttMs: number }> {
+    const targetSession = session || this.activeSession;
+    if (!targetSession?.provisionChar) {
+      throw new BluetoothError('BLE_NOT_CONNECTED', 'Active BLE session required.');
     }
+
+    this.startDeviceEventMonitoring(targetSession);
+    const sendStartMs = Date.now();
+
+    return await new Promise<{ ok: true; response: any; rttMs: number }>(async (resolve, reject) => {
+      let settled = false;
+      let timer: any = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        unsub();
+      };
+
+      const unsub = this.addNotificationListener((notif, source) => {
+        if (settled) return;
+        const receivedAt = Date.now();
+        // Guard against stale buffered notifications arriving before transmission began
+        if (receivedAt < sendStartMs) return;
+        try {
+          if (matcher(notif, source)) {
+            settled = true;
+            cleanup();
+            const rttMs = Math.max(0, receivedAt - sendStartMs);
+            try {
+              const { ConnectionManager } = require('./ConnectionManager');
+              ConnectionManager.recordCommandRtt?.(rttMs);
+              ConnectionManager.recordBleSuccess?.();
+            } catch {}
+            resolve({ ok: true, response: notif, rttMs });
+          }
+        } catch {}
+      });
+
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(new BluetoothError('BLE_RESPONSE_TIMEOUT', `Firmware did not confirm ${cmdObj.cmd} within ${timeoutMs}ms.`));
+      }, timeoutMs);
+
+      try {
+        const sent = await this.sendCommand(targetSession, cmdObj);
+        if (!sent && !settled) {
+          settled = true;
+          cleanup();
+          reject(new BluetoothError('BLE_WRITE_FAILED', `Failed to transmit ${cmdObj.cmd}.`));
+        }
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      }
+    });
+  }
+
+  /**
+   * Executes a verified hardware PING/PONG round-trip check over BLE.
+   * Requires a genuine firmware {"status":"PONG"} response within timeoutMs.
+   */
+  public static async pingDevice(
+    session?: ConnectedBleSession | null,
+    timeoutMs: number = 4000
+  ): Promise<{ ok: boolean; rttMs: number }> {
+    const res = await this.sendCommandAndWait(
+      session,
+      { cmd: 'PING' },
+      (n) => String(n?.status || '').toUpperCase() === 'PONG',
+      timeoutMs
+    );
+    return { ok: res.ok, rttMs: res.rttMs };
   }
 
   /**
@@ -1399,6 +1566,14 @@ export class BluetoothService {
     logger.info('BLE_NOTIF', `Parsed notification from ${source}`, parsed);
     console.log(`[event] parsed ${JSON.stringify(parsed)}`);
 
+    try {
+      const { ConnectionManager } = require('./ConnectionManager');
+      ConnectionManager.recordBleSuccess?.(typeof parsed?.rssi === 'number' ? parsed.rssi : undefined);
+      if (parsed?.fw || typeof parsed?.protocol === 'number') {
+        ConnectionManager.recordFirmwareInfo?.(parsed.fw, parsed.protocol, true);
+      }
+    } catch {}
+
     // Ingest genuine real-time Heartbeat & Sensor Telemetry into App Store
     const curTelemetry = useAppStore.getState().telemetry;
     const curHealth = useAppStore.getState().deviceHealth;
@@ -1490,10 +1665,29 @@ export class BluetoothService {
     // Ingest genuine Wi-Fi status messages
     if (msg.kind === 'wifi_status' || parsed?.type === 'status') {
       const st = (msg.kind === 'wifi_status' ? msg.data : parsed) as any;
-      const isConnected = st.status === 'CONNECTED' || st.state === 'WIFI_CONNECTED';
-      const isDisconnected = st.status === 'DISCONNECTED' || st.status === 'NO_SSID' || st.status === 'WIFI_TIMEOUT';
+      const stUpper = String(st.status || '').toUpperCase();
+      const stateUpper = String(st.state || '').toUpperCase();
+      const isConnected = stUpper === 'CONNECTED' || stateUpper === 'WIFI_CONNECTED';
+      const isConnecting = stUpper === 'CONNECTING' || stateUpper === 'WIFI_CONNECTING';
+      const isFailed =
+        stUpper === 'AUTH_FAILED' ||
+        stUpper === 'NO_SSID' ||
+        stUpper === 'SSID_NOT_FOUND' ||
+        stUpper === 'WIFI_TIMEOUT' ||
+        stateUpper === 'WIFI_FAILED';
+      const isDisconnected = stUpper === 'DISCONNECTED' || stateUpper === 'WIFI_DISCONNECTED' || isFailed;
       if (isConnected) {
         useAppStore.getState().setWifiStatus('CONNECTED');
+        try {
+          require('./ConnectionManager').ConnectionManager?.recordWifiFailure?.(null);
+        } catch {}
+      } else if (isConnecting) {
+        useAppStore.getState().setWifiStatus('CONNECTING');
+      } else if (isFailed) {
+        useAppStore.getState().setWifiStatus('FAILED');
+        try {
+          require('./ConnectionManager').ConnectionManager?.recordWifiFailure?.(stUpper || stateUpper);
+        } catch {}
       } else if (isDisconnected) {
         useAppStore.getState().setWifiStatus('DISCONNECTED');
       }
@@ -1568,6 +1762,9 @@ export class BluetoothService {
     // Check for outdated protocol version
     if (msg.kind === 'outdated_protocol') {
       logger.error('DEVICE', `Device firmware update needed: protocol ${msg.protocol} < ${msg.minSupported}`);
+      try {
+        require('./ConnectionManager').ConnectionManager?.recordFirmwareInfo?.(msg.fw, msg.protocol, false);
+      } catch {}
       useAppStore.getState().setDeviceError({
         code: 'FW_UPDATE_NEEDED',
         message: 'Device firmware update needed',

@@ -662,6 +662,16 @@ class NativeBluetoothServiceClass {
       });
       logger.info('BLE_CONN', `GATT link established for ${rawDevice.id}`);
 
+      // Best-effort RSSI capture for connectivity diagnostics
+      try {
+        if (typeof (connectedDevice as any).readRSSI === 'function') {
+          const updated = await (connectedDevice as any).readRSSI();
+          if (typeof updated?.rssi === 'number') {
+            discovered.rssi = updated.rssi;
+          }
+        }
+      } catch {}
+
       // Stop scan immediately on success
       this.stopScan();
 
@@ -806,7 +816,14 @@ class NativeBluetoothServiceClass {
           }
           if (dev) {
             const devName = (dev.name || dev.localName || '').toLowerCase();
-            if (devName.startsWith(prefix) || devName.includes('wsg') || dev.serviceUUIDs?.includes(targetServiceUuid)) {
+            if (preferredDeviceId && preferredDeviceId.length > 5) {
+              const isMacOrUuid = preferredDeviceId.includes(':') || (preferredDeviceId.includes('-') && preferredDeviceId.length >= 12);
+              const idMatch = dev.id.toUpperCase() === preferredDeviceId.toUpperCase();
+              const nameMatch = !isMacOrUuid && devName.includes(preferredDeviceId.toLowerCase());
+              if (idMatch || nameMatch) {
+                onDeviceFound(dev);
+              }
+            } else if (devName.startsWith(prefix) || devName.includes('wsg') || dev.serviceUUIDs?.includes(targetServiceUuid)) {
               onDeviceFound(dev);
             }
           }

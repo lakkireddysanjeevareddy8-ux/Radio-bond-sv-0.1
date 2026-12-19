@@ -333,42 +333,24 @@ export class WifiService {
       }
     }
 
-    // 4. Web browser fallback when no hardware bridge or BLE connected yet
+    // 4. Web fallback: NEVER synthesize fake SSIDs in REAL_HARDWARE mode
     if (rawMap.size === 0 && Platform.OS === 'web') {
-      // Simulate realistic physical discovery delay
-      await new Promise((r) => setTimeout(r, 1200));
-      if (abortSignal?.aborted) return [];
-
-      const fallbackNetworks: DiscoveredWifiNetwork[] = [
-        {
-          ssid: 'WSG-01-Setup-AP',
-          bssid: '24:6f:28:a1:8f:c0',
-          rssi: -45,
-          signalLevel: 'Excellent',
-          security: 'OPEN',
-          channel: 1,
-        },
-        {
-          ssid: 'AITS Wi-Fi_E-509',
-          bssid: '5e:04:4f:c8:aa:ab',
-          rssi: -54,
-          signalLevel: 'Excellent',
-          security: 'WPA2',
-          channel: 11,
-        },
-        {
-          ssid: 'Home-Safety-2.4GHz',
-          bssid: 'fe:f1:a4:1f:13:8b',
-          rssi: -68,
-          signalLevel: 'Good',
-          security: 'WPA3',
-          channel: 6,
-        },
-      ];
-
-      for (const net of fallbackNetworks) {
-        rawMap.set(net.ssid, net);
-      }
+      try {
+        const { useAppStore } = require('../store/useAppStore');
+        if (useAppStore.getState().hardwareMode === 'DEMO_SIMULATOR') {
+          const demoNetworks: DiscoveredWifiNetwork[] = [
+            {
+              ssid: 'WSG-01-Demo-2.4GHz',
+              bssid: '24:6f:28:a1:8f:c0',
+              rssi: -52,
+              signalLevel: 'Excellent',
+              security: 'WPA2',
+              channel: 6,
+            },
+          ];
+          demoNetworks.forEach((n) => rawMap.set(n.ssid, n));
+        }
+      } catch {}
     }
 
     // Throw WIFI_DISABLED / PERMISSION_* only when there is no BLE session and no results at all

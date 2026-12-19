@@ -79,15 +79,17 @@ jobs:
             done
             echo "=== Executing pgTAP Suite ==="
             supabase test db
-            echo "=== Verifying Phase 4, 3B, 3A.1 & 3A Rollback Parity ==="
+            echo "=== Verifying Phase 5, 4, 3B, 3A.1 & 3A Rollback Parity ==="
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/18_phase5_connectivity_and_guard_hardening_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/17_phase4_emergency_delivery_escalation_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/16_phase3b_family_safety_network_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/15_phase3a1_integrated_qualification_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/14_phase3a_email_outbox_and_caregiver_invites_rollback.sql
-            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/14_phase3a_email_outbox_and_caregiver_invites.sql
+            psql postgresql://postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/14_phase3a_email_outbox_and_caregiver_invites.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/15_phase3a1_integrated_qualification.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/16_phase3b_family_safety_network.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/17_phase4_emergency_delivery_escalation.sql
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/18_phase5_connectivity_and_guard_hardening.sql
           } 2>&1 | tee ci-logs/migrations-pgtap.log
       - name: Serve Edge Functions locally & run authenticated API integration tests
         env:

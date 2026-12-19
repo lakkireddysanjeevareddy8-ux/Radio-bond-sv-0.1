@@ -29,6 +29,8 @@ export type ProvisioningStatusListener = (
 ) => void;
 
 export class DeviceProvisioningService {
+  private static inFlightProvisionDevices: Set<string> = new Set();
+
   /**
    * Verifies whether Supabase backend is reachable over the Internet.
    * Keeps Cloud status distinct from Wi-Fi status.
@@ -123,9 +125,28 @@ export class DeviceProvisioningService {
       );
     }
 
-    onProgress?.('PREPARING', 'Preparing network credentials for WSG-01...');
+    const deviceKey = session.device.id;
+    try {
+      const { ConnectionManager } = require('./ConnectionManager');
+      const ctrlCheck = ConnectionManager.canCurrentUserControlDevice(deviceKey);
+      if (!ctrlCheck.allowed) {
+        throw new Error(ctrlCheck.reason || 'Only the verified device owner can configure Wi-Fi.');
+      }
+    } catch (permErr: any) {
+      if (permErr?.message?.includes('Caregiver') || permErr?.message?.includes('owner')) {
+        throw permErr;
+      }
+    }
 
-    let storedToken = (await SecureTokenStorage.getDeviceToken(session.device.id, [session.device.name, creds.customDeviceName])) || undefined;
+    if (this.inFlightProvisionDevices.has(deviceKey)) {
+      throw new Error('Wi-Fi provisioning is already in progress for this device. Please wait for it to finish.');
+    }
+    this.inFlightProvisionDevices.add(deviceKey);
+
+    try {
+      onProgress?.('PREPARING', 'Preparing network credentials for WSG-01...');
+
+      let storedToken = (await SecureTokenStorage.getDeviceToken(session.device.id, [session.device.name, creds.customDeviceName])) || undefined;
 
     // If pairing token not yet cached, attempt to retrieve it from active pairing window via GET_STATUS
     if (!storedToken && session.provisionChar) {
@@ -155,8 +176,7 @@ export class DeviceProvisioningService {
       } catch (err) {}
     }
 
-    // Construct provisioning payload (Espressif compatible JSON structure)
-    const payload = JSON.stringify({
+    const cmdObj = {
       cmd: 'PROV_WIFI',
       ssid: creds.ssid.trim(),
       ...(creds.useSaved ? { use_saved: true } : { pass: creds.password || '' }),
@@ -165,32 +185,35 @@ export class DeviceProvisioningService {
       name: creds.customDeviceName?.trim() || session.device.name,
       room: creds.room || 'Washroom',
       ts: Date.now(),
-    });
+    };
+
+    const payloadBytes = new TextEncoder().encode(JSON.stringify(cmdObj)).length;
+    const maxBytes = BluetoothService.getNegotiatedPayloadLimit(session);
+    if (payloadBytes > maxBytes) {
+      throw new Error(
+        `Wi-Fi provisioning payload (${payloadBytes} bytes) exceeds BLE limit (${maxBytes} bytes). Please shorten the custom device or room name.`
+      );
+    }
 
     logger.info('PROVISIONING', 'Starting WSG-01 Wi-Fi provisioning', {
       deviceId: session.device.id,
       deviceName: session.device.name,
       ssid: creds.ssid.trim(),
+      payloadBytes,
       provisionChar: session.provisionChar.uuid,
       statusChar: session.statusChar?.uuid,
     });
 
     onProgress?.('SENDING_CREDENTIALS', 'Writing network credentials to ESP32 provisioning characteristic...');
 
-    const encoder = new TextEncoder();
-    const encodedBytes = encoder.encode(payload);
-
     try {
-      if (session.provisionChar.writeValueWithResponse) {
-        logger.debug('PROVISIONING', `Writing PROV_WIFI via writeValueWithResponse to ${session.provisionChar.uuid}`);
-        await session.provisionChar.writeValueWithResponse(encodedBytes);
-      } else {
-        logger.debug('PROVISIONING', `Writing PROV_WIFI via writeValue to ${session.provisionChar.uuid}`);
-        await session.provisionChar.writeValue(encodedBytes);
-      }
+      await BluetoothService.sendCommand(session, cmdObj);
       logger.info('PROVISIONING', 'PROV_WIFI write completed successfully');
     } catch (writeErr: any) {
       logger.error('PROVISIONING', 'PROV_WIFI write failed', logger.serializeError(writeErr));
+      try {
+        require('./ConnectionManager').ConnectionManager?.recordWifiFailure?.(writeErr?.message || 'GATT write rejected');
+      } catch {}
       throw new Error(`Failed to write credentials to device: ${writeErr.message || 'GATT write rejected'}`);
     }
 
@@ -305,11 +328,16 @@ export class DeviceProvisioningService {
 
     // STRICT CHECK: ESP32 must have confirmed real connection
     if (!assignedIp || assignedIp === '0.0.0.0') {
-      throw new Error(
-        `Wi-Fi connection timed out: The ESP32 hardware did not confirm router connection to "${creds.ssid}". Ensure the router is 2.4GHz and credentials are correct.`
-      );
+      const msg = `Wi-Fi connection timed out: The ESP32 hardware did not confirm router connection to "${creds.ssid}". Ensure the router is 2.4GHz and credentials are correct.`;
+      try {
+        require('./ConnectionManager').ConnectionManager?.recordWifiFailure?.(msg);
+      } catch {}
+      throw new Error(msg);
     }
 
+    try {
+      require('./ConnectionManager').ConnectionManager?.recordWifiFailure?.(null);
+    } catch {}
     onProgress?.('SUCCESS', `Connected to Wi-Fi successfully! IP: ${assignedIp}`);
 
     // Verify Event Characteristic notification listener remains active after Wi-Fi provisioning
@@ -325,6 +353,14 @@ export class DeviceProvisioningService {
       rssi: assignedRssi,
       ssid: assignedSsid || creds.ssid,
     };
+    } catch (err: any) {
+      try {
+        require('./ConnectionManager').ConnectionManager?.recordWifiFailure?.(err?.message || 'Provisioning failed');
+      } catch {}
+      throw err;
+    } finally {
+      this.inFlightProvisionDevices.delete(deviceKey);
+    }
   }
 
   /**
@@ -338,22 +374,19 @@ export class DeviceProvisioningService {
       throw new Error('Bluetooth connection required to forget saved network.');
     }
 
+    const { ConnectionManager } = require('./ConnectionManager');
+    const ctrlCheck = ConnectionManager.canCurrentUserControlDevice(session.device.id);
+    if (!ctrlCheck.allowed) {
+      throw new Error(ctrlCheck.reason || 'Only the verified device owner can forget saved Wi-Fi networks.');
+    }
+
     let storedToken = (await SecureTokenStorage.getDeviceToken(session.device.id, [session.device.name])) || undefined;
 
-    const payload = JSON.stringify({
+    await BluetoothService.sendCommand(session, {
       cmd: 'FORGET_WIFI',
       ...(storedToken ? { token: storedToken } : {}),
       ts: Date.now(),
     });
-
-    const encoder = new TextEncoder();
-    const encodedBytes = encoder.encode(payload);
-
-    if (session.provisionChar.writeValueWithResponse) {
-      await session.provisionChar.writeValueWithResponse(encodedBytes);
-    } else {
-      await session.provisionChar.writeValue(encodedBytes);
-    }
 
     logger.info('PROVISIONING', 'Sent FORGET_WIFI command to ESP32');
     return true;

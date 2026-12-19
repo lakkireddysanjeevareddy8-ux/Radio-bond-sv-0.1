@@ -48,6 +48,7 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
   const connectedDevice = useConnectionStore((s) => s.connectedDevice);
   const deviceHealth = useAppStore((s) => s.deviceHealth);
   const telemetry = useAppStore((s) => s.telemetry);
+  const diagSnapshot = ConnectionManager.getDiagnostics();
   const wifiStatus = useAppStore((s) => s.wifiStatus);
 
   const isBleConnected = connectionStatus === 'connected' || connectionManagerState === 'CONNECTED';
@@ -109,19 +110,17 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
     }
 
     setTestingPing(true);
-    const start = Date.now();
     try {
-      await BluetoothService.sendCommand(session, { cmd: 'PING' });
-      const latency = Date.now() - start;
+      const res = await BluetoothService.pingDevice(session, 4000);
       setPingResult({
         success: true,
-        latencyMs: latency,
-        message: `PONG received in ${latency} ms via GATT Status characteristic`,
+        latencyMs: res.rttMs,
+        message: `Genuine PONG received in ${res.rttMs} ms via GATT Status characteristic`,
       });
     } catch (err: any) {
       setPingResult({
         success: false,
-        message: `Ping failed: ${err?.message || 'Timeout / GATT write rejected'}`,
+        message: `Ping failed: ${err?.message || 'Firmware did not respond with PONG'}`,
       });
     } finally {
       setTestingPing(false);
@@ -191,11 +190,10 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
 
     setTestingTone(true);
     try {
-      // Escalation config volume / ping test
-      await BluetoothService.sendCommand(session, { cmd: 'PING' });
-      setToneResult('Audio line checked (PAM8403 on GPIO25). Device check-in prompt: 880Hz + 660Hz dual tone.');
+      const res = await BluetoothService.pingDevice(session, 4000);
+      setToneResult(`GATT PONG verified (${res.rttMs} ms). Dedicated PAM8403 speaker-tone BLE command is not supported in firmware v1; use Emergency Buzzer Test for live alarm check.`);
     } catch (err: any) {
-      setToneResult(`Speaker check failed: ${err?.message || 'Error'}`);
+      setToneResult(`Link verification failed: ${err?.message || 'Error'}`);
     } finally {
       setTestingTone(false);
     }
@@ -476,7 +474,7 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
         <View style={styles.metricGrid}>
           <View style={styles.metricCell}>
             <Text style={styles.metricLabel}>Firmware</Text>
-            <Text style={styles.metricVal}>{deviceHealth?.fw || 'WSG-01-1.0.1'}</Text>
+            <Text style={styles.metricVal}>{deviceHealth?.fw || diagSnapshot.firmwareVersion || 'Unknown'}</Text>
           </View>
           <View style={styles.metricCell}>
             <Text style={styles.metricLabel}>Free Heap</Text>
@@ -493,6 +491,42 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
             </Text>
           </View>
         </View>
+      </View>
+
+      {/* 6. Connectivity Reliability Diagnostics (Sanitized - No Secrets/Credentials) */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={styles.iconBox}>
+            <Radio size={20} color={diagSnapshot.monitoringReadiness === 'ready' ? colors.safe : colors.warning} />
+          </View>
+          <View style={styles.headerTextWrap}>
+            <Text style={styles.cardTitle}>Connectivity & Link Diagnostics</Text>
+            <Text style={styles.cardSub}>Readiness: {diagSnapshot.monitoringReadiness.toUpperCase()} • Protocol v{diagSnapshot.protocolVersion ?? '?'}</Text>
+          </View>
+        </View>
+
+        <View style={styles.metricGrid}>
+          <View style={styles.metricCell}>
+            <Text style={styles.metricLabel}>BLE / Cloud</Text>
+            <Text style={styles.metricVal}>{diagSnapshot.bleState} / {diagSnapshot.gadgetCloudState}</Text>
+          </View>
+          <View style={styles.metricCell}>
+            <Text style={styles.metricLabel}>BLE RSSI / RTT</Text>
+            <Text style={styles.metricVal}>
+              {diagSnapshot.bleRssi !== null ? `${diagSnapshot.bleRssi} dBm` : '—'} / {diagSnapshot.lastCommandRttMs !== null ? `${diagSnapshot.lastCommandRttMs} ms` : '—'}
+            </Text>
+          </View>
+          <View style={styles.metricCell}>
+            <Text style={styles.metricLabel}>Reconnects</Text>
+            <Text style={styles.metricVal}>{diagSnapshot.reconnectAttempts}</Text>
+          </View>
+        </View>
+
+        {diagSnapshot.lastWifiFailureReason ? (
+          <Text style={[styles.resultText, styles.resultError]}>
+            Last Wi-Fi Failure: {diagSnapshot.lastWifiFailureReason}
+          </Text>
+        ) : null}
       </View>
     </ScrollView>
   );

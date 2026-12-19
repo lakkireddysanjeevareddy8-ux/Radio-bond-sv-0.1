@@ -354,6 +354,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ user: session.user, session });
       }
       supabase.auth.onAuthStateChange((_event, newSession) => {
+        const prevUid = get().user?.id || null;
+        const nextUid = newSession?.user?.id || null;
+        if (prevUid && prevUid !== nextUid) {
+          try {
+            const { ConnectionManager } = require('../services/ConnectionManager');
+            ConnectionManager.resetForAccountSwitch?.('Auth account changed');
+          } catch {}
+        }
         set({ user: newSession?.user ?? null, session: newSession ?? null });
       });
 
@@ -369,6 +377,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
   signOut: async () => {
+    try {
+      const { ConnectionManager } = require('../services/ConnectionManager');
+      if (typeof ConnectionManager?.resetForAccountSwitch === 'function') {
+        await ConnectionManager.resetForAccountSwitch('User signed out');
+      }
+    } catch {}
     try {
       const { EmergencyPushService } = require('../services/EmergencyPushService');
       if (typeof EmergencyPushService?.deactivateCurrentInstallationToken === 'function') {

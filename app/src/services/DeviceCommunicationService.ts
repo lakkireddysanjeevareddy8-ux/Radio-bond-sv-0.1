@@ -121,7 +121,7 @@ export class DeviceCommunicationService {
         .maybeSingle();
 
       if (healthRow) {
-        this.handleSupabaseHealth(healthRow);
+        this.handleSupabaseHealth(healthRow, true);
       }
     } catch (healthErr) {
       console.warn('Initial device health fetch skipped:', healthErr);
@@ -240,34 +240,104 @@ export class DeviceCommunicationService {
     }
   }
 
-  private handleSupabaseHealth(row: any) {
+  public async fetchAuthorizedConnectivitySnapshot(deviceId: string): Promise<any | null> {
+    if (!deviceId) return null;
+    try {
+      if (typeof (supabase as any).rpc === 'function') {
+        const { data, error } = await (supabase as any).rpc('get_device_connectivity_snapshot', {
+          p_device_id: deviceId,
+        });
+        if (!error && data && !data.error) {
+          const hbMs = data.last_heartbeat_at ? Date.parse(data.last_heartbeat_at) : null;
+          try {
+            const { ConnectionManager } = require('./ConnectionManager');
+            ConnectionManager.recordCloudHeartbeat?.(
+              hbMs && Number.isFinite(hbMs) ? hbMs : null,
+              data.cloud_state
+            );
+          } catch {}
+          return data;
+        }
+      }
+    } catch (err) {
+      console.warn('[DeviceCommunicationService] Connectivity snapshot RPC note:', err);
+    }
+    return null;
+  }
+
+  private handleSupabaseHealth(row: any, fromInitialFetch = false) {
     if (!row) return;
-    this.lastHealthHeartbeatTime = Date.now();
-    this.offlineNotificationDispatched = false;
-    useAppStore.getState().setIsOnline(true);
-    useAppStore.getState().setDeviceNotResponding(false);
     if (row.heartbeat_interval_sec) {
       this.expectedHeartbeatIntervalMs = Number(row.heartbeat_interval_sec) * 1000;
     } else if (row.heartbeat_interval_min) {
       this.expectedHeartbeatIntervalMs = Number(row.heartbeat_interval_min) * 60 * 1000;
     }
+
+    const rawSeen = row.last_seen_at || row.updated_at || null;
+    const omitsTimestampFields = !('last_seen_at' in row) && !('updated_at' in row);
+    const parsedSeenMs = rawSeen ? Date.parse(rawSeen) : (!fromInitialFetch && omitsTimestampFields ? Date.now() : NaN);
+    const hasValidTs = Number.isFinite(parsedSeenMs) && parsedSeenMs > 0;
+    const ageMs = hasValidTs ? Math.max(0, Date.now() - parsedSeenMs) : Number.POSITIVE_INFINITY;
+    const offlineThresholdMs = Math.max(300_000, 3 * this.expectedHeartbeatIntervalMs);
+    const isFresh = hasValidTs && ageMs <= 90_000;
+    const isDegraded = hasValidTs && ageMs > 90_000 && ageMs <= offlineThresholdMs;
+
+    let hasActiveBle = false;
+    try {
+      const { useConnectionStore } = require('../store/useConnectionStore');
+      const { BluetoothService } = require('./bluetoothService');
+      const conn = useConnectionStore.getState();
+      hasActiveBle = (conn.status === 'connected' && conn.connectedDevice?.connectionType === 'BLE') || Boolean(BluetoothService.getActiveSession());
+    } catch {}
+
+    if (hasValidTs) {
+      this.lastHealthHeartbeatTime = parsedSeenMs;
+    }
+
+    try {
+      const { ConnectionManager } = require('./ConnectionManager');
+      if (!hasValidTs) {
+        ConnectionManager.recordCloudHeartbeat?.(null, 'unknown');
+      } else if (isFresh) {
+        ConnectionManager.recordCloudHeartbeat?.(parsedSeenMs, 'connected');
+      } else if (isDegraded) {
+        ConnectionManager.recordCloudHeartbeat?.(parsedSeenMs, 'degraded');
+      } else {
+        ConnectionManager.recordCloudHeartbeat?.(parsedSeenMs, 'disconnected');
+      }
+    } catch {}
+
+    if (isFresh || isDegraded) {
+      this.offlineNotificationDispatched = false;
+      useAppStore.getState().setIsOnline(true);
+      useAppStore.getState().setEsp32CloudStatus('CONNECTED');
+      useAppStore.getState().setDeviceNotResponding(false);
+    } else {
+      useAppStore.getState().setEsp32CloudStatus('DISCONNECTED');
+      if (!hasActiveBle) {
+        useAppStore.getState().setIsOnline(false);
+        if (hasValidTs) {
+          useAppStore.getState().setDeviceNotResponding(true);
+        }
+      }
+    }
+
     const health: DeviceHealth = {
       deviceId: row.device_id || this.currentDeviceId,
       radarStatus: row.radar_status || 'OK',
       micLevel: Number(row.mic_level ?? 0),
       speakerStatus: row.speaker_status || 'OK',
-      wifiStatus: row.wifi_status || 'CONNECTED',
-      bleStatus: row.ble_status || 'ADVERTISING',
+      wifiStatus: (isFresh || isDegraded) ? (row.wifi_status || 'OFFLINE') : 'OFFLINE',
+      bleStatus: row.ble_status || 'IDLE',
       powerSource: row.power_source || 'MAINS',
       batteryPct: Number(row.battery_pct ?? 100),
       isCharging: Boolean(row.is_charging),
       rssi: Number(row.rssi ?? -58),
       heartbeatIntervalMin: Number(row.heartbeat_interval_min ?? 10),
-      lastSeenAt: row.last_seen_at || row.updated_at || new Date().toISOString(),
+      lastSeenAt: rawSeen || '',
       updatedAt: row.updated_at,
     };
     useAppStore.getState().setDeviceHealth(health);
-    useAppStore.getState().setIsOnline(true);
   }
 
   private handleSupabaseTelemetry(row: any) {

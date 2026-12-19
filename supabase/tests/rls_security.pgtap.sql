@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(70);
+SELECT plan(78);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -619,6 +619,90 @@ SELECT is(
   'INVALID_STATE_TRANSITION',
   'Terminal state RESOLVED safely rejects stale/invalid transition to ESCALATING'
 );
+
+-- 11. Phase 5 Unforgeable Lifecycle Authorization & Remote Connectivity Snapshot (Assertions 71-78)
+INSERT INTO public.emergency_events (id, owner_user_id, device_id, external_event_id, event_type, severity, status, lifecycle_state, source, is_test)
+VALUES (
+  '99999999-5555-4555-8555-555555555555'::uuid,
+  '11111111-1111-4111-8111-111111111111'::uuid,
+  'WSG-PGTAP-2C',
+  'EVT-PHASE5-GUARD-1',
+  'emergency',
+  'critical',
+  'active',
+  'AWAITING_ACKNOWLEDGEMENT',
+  'fall_or_immobility',
+  false
+);
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '33333333-3333-4333-8333-333333333333', true);
+SELECT set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","email":"caregiver.active@wsg.test","role":"authenticated"}', true);
+
+-- Direct lifecycle transition WITHOUT changing owner_user_id must fail (SQLSTATE 42501)
+SELECT throws_ok(
+  $$ UPDATE public.emergency_events SET status = 'responding', lifecycle_state = 'RESPONDING' WHERE id = '99999999-5555-4555-8555-555555555555' $$,
+  '42501', NULL, 'Caregiver cannot directly transition emergency to responding without authorized RPC'
+);
+
+-- Caller-controlled session GUC MUST NOT bypass lifecycle transition authorization (even without ownership edit)
+SELECT throws_ok(
+  $$ SELECT set_config('wsg.allow_lifecycle_transition', 'on', true); UPDATE public.emergency_events SET status = 'acknowledged', lifecycle_state = 'RESPONDING' WHERE id = '99999999-5555-4555-8555-555555555555' $$,
+  '42501', NULL, 'Caller-controlled wsg.allow_lifecycle_transition GUC cannot grant caregiver lifecycle privilege'
+);
+
+SELECT throws_ok(
+  $$ SELECT set_config('wsg.allow_lifecycle_transition', 'on', true); UPDATE public.emergency_events SET status = 'resolved', lifecycle_state = 'RESOLVED' WHERE id = '99999999-5555-4555-8555-555555555555' $$,
+  '42501', NULL, 'Caller-controlled GUC cannot let caregiver resolve emergency directly'
+);
+
+SELECT throws_ok(
+  $$ INSERT INTO wsg_internal.authorized_lifecycle_updates (txid, event_id, granted_by) VALUES (txid_current(), '99999999-5555-4555-8555-555555555555'::uuid, 'forged') $$,
+  '42501', NULL, 'Authenticated user cannot write into wsg_internal.authorized_lifecycle_updates'
+);
+
+SELECT is(
+  (SELECT owner_user_id::text || ':' || status || ':' || lifecycle_state FROM public.emergency_events WHERE id = '99999999-5555-4555-8555-555555555555'),
+  '11111111-1111-4111-8111-111111111111:active:AWAITING_ACKNOWLEDGEMENT',
+  'Unauthorized lifecycle transition attempts leave owner_user_id, status, and lifecycle_state unchanged'
+);
+
+-- Active device_caregiver ('6666...') can inspect connectivity snapshot ('unknown' before telemetry) and acknowledge via RPC
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (public.get_device_connectivity_snapshot('WSG-PGTAP-2C') ->> 'cloud_state') || ':' ||
+  (public.get_device_connectivity_snapshot('WSG-PGTAP-2C') ->> 'can_provision'),
+  'unknown:false',
+  'Caregiver connectivity snapshot reports unknown cloud_state before any device_health heartbeat and denies provisioning'
+);
+
+RESET ROLE;
+INSERT INTO public.device_health (device_id, radar_status, mic_level, speaker_status, wifi_status, ble_status, battery_pct, rssi, last_seen_at, updated_at)
+VALUES ('WSG-PGTAP-2C', 'OK', 12, 'OK', 'CONNECTED', 'CONNECTED', 92, -55, now(), now())
+ON CONFLICT (device_id) DO UPDATE SET last_seen_at = now(), updated_at = now(), wifi_status = 'CONNECTED', radar_status = 'OK';
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (public.get_device_connectivity_snapshot('WSG-PGTAP-2C') ->> 'cloud_state') || ':' ||
+  (public.acknowledge_emergency_synchronized('99999999-5555-4555-8555-555555555555'::uuid, 'responding', 'Phase5 Responder') ->> 'lifecycle_state'),
+  'connected:RESPONDING',
+  'Authorized caregiver receives live connected snapshot and updates lifecycle_state strictly via wsg_internal RPC'
+);
+
+SELECT set_config('request.jwt.claim.sub', '22222222-2222-4222-8222-222222222222', true);
+SELECT set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","email":"ownerb@wsg.test","role":"authenticated"}', true);
+
+SELECT throws_ok(
+  $$ SELECT public.get_device_connectivity_snapshot('WSG-PGTAP-2C') $$,
+  '42501', NULL, 'Unrelated Owner B is blocked from reading WSG-PGTAP-2C connectivity snapshot'
+);
+
+RESET ROLE;
 
 SELECT * FROM finish();
 ROLLBACK;
