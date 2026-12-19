@@ -664,6 +664,9 @@ GRANT EXECUTE ON FUNCTION public.ingest_emergency_atomic(UUID, TEXT, UUID, TEXT,
 -- 6. Authorized Cloud Connectivity Monitoring Snapshot RPC (owner + active caregivers; honest online/degraded/offline/unknown)
 -- Guarantee optional diagnostic columns exist across fresh (03) & legacy (05) installs cleanly
 ALTER TABLE IF EXISTS public.device_health
+    ADD COLUMN IF NOT EXISTS radar_status TEXT DEFAULT 'OK',
+    ADD COLUMN IF NOT EXISTS wifi_status TEXT DEFAULT 'OFFLINE',
+    ADD COLUMN IF NOT EXISTS ble_status TEXT DEFAULT 'IDLE',
     ADD COLUMN IF NOT EXISTS mic_level NUMERIC DEFAULT 0,
     ADD COLUMN IF NOT EXISTS speaker_status TEXT DEFAULT 'OK';
 

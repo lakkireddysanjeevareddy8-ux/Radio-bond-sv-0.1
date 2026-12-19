@@ -636,8 +636,8 @@ VALUES (
 );
 
 SET LOCAL ROLE authenticated;
-SELECT set_config('request.jwt.claim.sub', '33333333-3333-4333-8333-333333333333', true);
-SELECT set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","email":"caregiver.active@wsg.test","role":"authenticated"}', true);
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
 
 -- Direct lifecycle transition WITHOUT changing owner_user_id must fail (SQLSTATE 42501)
 SELECT throws_ok(
@@ -646,15 +646,17 @@ SELECT throws_ok(
 );
 
 -- Caller-controlled session GUC MUST NOT bypass lifecycle transition authorization (even without ownership edit)
+SELECT set_config('wsg.allow_lifecycle_transition', 'on', true);
 SELECT throws_ok(
-  $$ SELECT set_config('wsg.allow_lifecycle_transition', 'on', true); UPDATE public.emergency_events SET status = 'acknowledged', lifecycle_state = 'RESPONDING' WHERE id = '99999999-5555-4555-8555-555555555555' $$,
+  $$ UPDATE public.emergency_events SET status = 'acknowledged', lifecycle_state = 'RESPONDING' WHERE id = '99999999-5555-4555-8555-555555555555' $$,
   '42501', NULL, 'Caller-controlled wsg.allow_lifecycle_transition GUC cannot grant caregiver lifecycle privilege'
 );
 
 SELECT throws_ok(
-  $$ SELECT set_config('wsg.allow_lifecycle_transition', 'on', true); UPDATE public.emergency_events SET status = 'resolved', lifecycle_state = 'RESOLVED' WHERE id = '99999999-5555-4555-8555-555555555555' $$,
+  $$ UPDATE public.emergency_events SET status = 'resolved', lifecycle_state = 'RESOLVED' WHERE id = '99999999-5555-4555-8555-555555555555' $$,
   '42501', NULL, 'Caller-controlled GUC cannot let caregiver resolve emergency directly'
 );
+SELECT set_config('wsg.allow_lifecycle_transition', 'off', true);
 
 SELECT throws_ok(
   $$ INSERT INTO wsg_internal.authorized_lifecycle_updates (txid, event_id, granted_by) VALUES (txid_current(), '99999999-5555-4555-8555-555555555555'::uuid, 'forged') $$,
