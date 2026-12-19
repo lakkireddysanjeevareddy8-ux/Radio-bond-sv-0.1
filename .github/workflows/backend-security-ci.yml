@@ -136,12 +136,17 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Install Android SDK 36, Build-Tools 36.0.0, NDK 27.1.12297006 & CMake
         run: |
+          mkdir -p ci-logs
           set -eEuo pipefail
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+          trap 'ERR_TAIL=$(tail -n 25 ci-logs/android-sdk.log 2>/dev/null | tr "\n" " "); echo "::error title=Android SDK Install Failure::$ERR_TAIL"' ERR
+          SDKMGR=$(command -v sdkmanager || echo "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager")
+          {
+            echo "Using ANDROID_HOME=${ANDROID_HOME:-unset} SDKMGR=$SDKMGR"
+            yes | "$SDKMGR" --licenses > /dev/null || true
+            "$SDKMGR" --install "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+          } 2>&1 | tee ci-logs/android-sdk.log
       - name: Install Node Dependencies
         working-directory: app
         run: npm ci
