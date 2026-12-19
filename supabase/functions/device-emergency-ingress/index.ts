@@ -871,22 +871,28 @@ export async function handleDeviceEmergencyIngress(
           }
         }
 
+        const revokedCgIds = new Set<string>();
         try {
           const { data: unifiedCaregivers } = await supabase
             .from('device_caregivers')
-            .select('caregiver_user_id')
+            .select('caregiver_user_id, status')
             .eq('device_id', deviceId)
-            .eq('owner_user_id', effectiveOwnerId)
-            .eq('status', 'active');
+            .eq('owner_user_id', effectiveOwnerId);
 
           for (const uc of unifiedCaregivers || []) {
-            if (uc?.caregiver_user_id && !allowedUserRoles.has(uc.caregiver_user_id)) {
-              allowedUserRoles.set(uc.caregiver_user_id, false);
+            if (!uc?.caregiver_user_id) continue;
+            if (uc.status === 'active') {
+              if (!allowedUserRoles.has(uc.caregiver_user_id)) {
+                allowedUserRoles.set(uc.caregiver_user_id, false);
+              }
+            } else {
+              revokedCgIds.add(uc.caregiver_user_id);
+              allowedUserRoles.delete(uc.caregiver_user_id);
             }
           }
         } catch {}
 
-        // Legacy caregivers strictly require bound contact_user_id (no unlinked email auto-grant)
+        // Legacy caregivers strictly require bound contact_user_id and must not override revoked unified caregivers
         const { data: legacyContacts } = await supabase
           .from('trusted_contacts')
           .select('contact_user_id')
@@ -895,7 +901,7 @@ export async function handleDeviceEmergencyIngress(
           .eq('status', 'accepted');
 
         for (const c of legacyContacts || []) {
-          if (c?.contact_user_id && !allowedUserRoles.has(c.contact_user_id)) {
+          if (c?.contact_user_id && !revokedCgIds.has(c.contact_user_id) && !allowedUserRoles.has(c.contact_user_id)) {
             allowedUserRoles.set(c.contact_user_id, false);
           }
         }
@@ -991,6 +997,8 @@ export async function handleDeviceEmergencyIngress(
 
     let pushSuccess = false;
     let providerMessageId: string | undefined;
+    let pushTicketRejectedReason: string | undefined;
+    const pushStartMs = Date.now();
     if (pushMessages.length > 0) {
       try {
         const pushRes = await fetchFn('https://exp.host/--/api/v2/push/send', {
@@ -1002,16 +1010,26 @@ export async function handleDeviceEmergencyIngress(
           },
           body: JSON.stringify(pushMessages),
         });
-        const pushResult = await pushRes.json();
-        pushSuccess = pushRes.ok;
-        providerMessageId = pushResult?.data?.[0]?.id;
+        const pushResult = await pushRes.json().catch(() => ({}));
+        const firstTicket = Array.isArray(pushResult?.data) ? pushResult.data[0] : pushResult?.data;
+        if (pushRes.ok && firstTicket?.status !== 'error') {
+          pushSuccess = true;
+          providerMessageId = firstTicket?.id ? String(firstTicket.id) : undefined;
+        } else {
+          pushSuccess = false;
+          pushTicketRejectedReason = String(
+            firstTicket?.details?.error || firstTicket?.message || `Expo Push HTTP ${pushRes.status}`
+          );
+        }
         console.log(`[Ingress] Event ${internalEventUuid} dispatched ${pushMessages.length} notification(s)`);
       } catch (pushErr: any) {
+        pushTicketRejectedReason = String(pushErr?.message || 'network_error').slice(0, 200);
         console.error('[Ingress] Push dispatch network error:', pushErr?.message || 'network_error');
       }
     }
+    const pushLatencyMs = Date.now() - pushStartMs;
 
-    // 7. Update atomic outbox rows & audit notifications cleanly
+    // 7. Update atomic outbox rows & audit notifications cleanly (never claim user receipt on provider HTTP 200 alone)
     if (persistedViaAtomicRpc && atomicOutboxIds.length > 0) {
       try {
         await supabase
@@ -1019,11 +1037,32 @@ export async function handleDeviceEmergencyIngress(
           .update({
             status: pushSuccess ? 'sent' : 'failed',
             attempts: 1,
-            next_attempt_at: pushSuccess ? tsResult.serverReceivedAtIso : new Date(nowMs + 30_000).toISOString(),
-            last_error: pushSuccess ? null : 'Initial Expo Push dispatch failed',
+            provider_ticket_id: providerMessageId || null,
+            provider_receipt_status: pushSuccess ? 'pending_receipt' : 'failed_retry',
+            failure_classification: pushSuccess
+              ? null
+              : pushTicketRejectedReason === 'DeviceNotRegistered'
+              ? 'invalid_token'
+              : 'transient',
+            next_attempt_at: pushSuccess ? new Date(nowMs + 20_000).toISOString() : new Date(nowMs + 30_000).toISOString(),
+            last_error: pushSuccess ? null : (pushTicketRejectedReason || 'Initial Expo Push dispatch failed'),
             updated_at: tsResult.serverReceivedAtIso,
           })
           .in('id', atomicOutboxIds);
+      } catch {}
+    }
+
+    if (isValidUuid(internalEventUuid) && typeof supabase.rpc === 'function') {
+      try {
+        await supabase.rpc('transition_emergency_lifecycle', {
+          p_event_id: internalEventUuid,
+          p_to_state: 'AWAITING_ACKNOWLEDGEMENT',
+          p_actor_user_id: null,
+          p_actor_role: 'system',
+          p_reason: pushSuccess
+            ? 'Initial push accepted by provider; awaiting receipt & responder acknowledgement'
+            : 'Initial push failed/queued for server-side retry and escalation',
+        });
       } catch {}
     }
 
@@ -1037,11 +1076,26 @@ export async function handleDeviceEmergencyIngress(
               emergency_event_id: internalEventUuid,
               recipient_user_id: r.user_id,
               notification_type: 'push',
-              status: pushSuccess ? 'delivered' : 'failed',
+              status: pushSuccess ? 'provider_accepted' : 'failed',
               provider_message_id: providerMessageId,
               sent_at: tsResult.serverReceivedAtIso,
-              delivered_at: pushSuccess ? tsResult.serverReceivedAtIso : undefined,
               failed_at: !pushSuccess ? tsResult.serverReceivedAtIso : undefined,
+              failure_reason: !pushSuccess ? (pushTicketRejectedReason || 'Initial dispatch failed; queued for retry') : undefined,
+            });
+          } catch {}
+          try {
+            await supabase.from('emergency_delivery_attempts').insert({
+              emergency_event_id: internalEventUuid,
+              device_id: deviceId,
+              recipient_user_id: r.user_id,
+              channel: 'expo_push',
+              attempt_no: 1,
+              delivery_status: pushSuccess ? 'provider_accepted' : 'retrying',
+              failure_classification: pushSuccess ? null : 'transient',
+              provider_ticket_id: providerMessageId || null,
+              error_message: pushSuccess ? null : (pushTicketRejectedReason || 'Initial dispatch error'),
+              latency_ms: pushLatencyMs,
+              attempted_at: tsResult.serverReceivedAtIso,
             });
           } catch {}
         }
@@ -1088,6 +1142,8 @@ export async function handleDeviceEmergencyIngress(
         caregiverEscalationSuppressed: isTest,
         delivered: true,
         pushDispatched: pushSuccess,
+        pushDeliveryState: pushMessages.length === 0 ? 'no_active_tokens' : pushSuccess ? 'provider_accepted' : 'retrying',
+        lifecycleState: 'AWAITING_ACKNOWLEDGEMENT',
         recipientsCount: uniqueRecipients.length,
         timestamp: tsResult.detectedAtIso,
         serverReceivedAt: tsResult.serverReceivedAtIso,

@@ -273,6 +273,34 @@ async function run() {
     assert.ifError(emptySharedErr);
     assert.equal(emptyShared.length, 0, 'Pending unaccepted caregiver has zero shared devices');
 
+    // Phase 4 Live Runtime Checks: worker auth enforcement + sanitized monitoring RPC + performance timing
+    const escWorkerUrl = `${SUPABASE_URL}/functions/v1/process-emergency-escalation`;
+    const rUnauthWorker = await fetch(escWorkerUrl, { method: 'POST' });
+    assert.equal(rUnauthWorker.status, 401, 'process-emergency-escalation must reject unauthenticated invocations');
+
+    const rAuthWorker = await fetch(escWorkerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-outbox-secret': 'wsg-ci-local-outbox-worker-secret' },
+    });
+    assert.equal(rAuthWorker.status, 200, 'process-emergency-escalation executes cleanly with worker secret');
+    const jWorker = await rAuthWorker.json();
+    assert.equal(jWorker.success, true);
+
+    // Performance measurement sample across 10 real ingress calls on local stack
+    const latencies = [];
+    for (let i = 0; i < 10; i++) {
+      const t0 = performance.now();
+      const rPerf = await postValid(`evt-perf-${suffix}-${i}`, 100 + i);
+      const t1 = performance.now();
+      assert.equal(rPerf.status, 200);
+      latencies.push(t1 - t0);
+    }
+    latencies.sort((a, b) => a - b);
+    const p50 = latencies[Math.floor(latencies.length * 0.5)].toFixed(2);
+    const p95 = latencies[Math.min(latencies.length - 1, Math.floor(latencies.length * 0.95))].toFixed(2);
+    const maxL = latencies[latencies.length - 1].toFixed(2);
+    console.log(`[PERF] Real local ingress N=10 p50=${p50}ms p95=${p95}ms max=${maxL}ms`);
+
     console.log('[PASS] Real Supabase database & Edge Function security suite succeeded.');
   } finally {
     await admin.from('devices').delete().in('id', [testDeviceId, unclaimedDeviceId]);

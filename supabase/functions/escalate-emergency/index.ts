@@ -129,23 +129,41 @@ export async function handleEscalateEmergency(
       let isAuthorizedCaregiver = false;
 
       if (!isOwner) {
-        const { data: ownerContacts } = await supabase
-          .from('emergency_contacts')
-          .select('id')
-          .eq('owner_user_id', ownerUserId)
-          .eq('is_enabled', true);
-
-        const ownerContactIds = (ownerContacts || []).map((c: any) => c.id);
-        if (ownerContactIds.length > 0) {
-          const { data: contactLink } = await supabase
-            .from('trusted_contact_users')
-            .select('id')
-            .eq('contact_user_id', callerUserId)
-            .in('contact_id', ownerContactIds)
-            .eq('status', 'active')
+        try {
+          const { data: cgRow } = await supabase
+            .from('device_caregivers')
+            .select('id, status')
+            .eq('device_id', event.device_id)
+            .eq('owner_user_id', ownerUserId)
+            .eq('caregiver_user_id', callerUserId)
             .maybeSingle();
 
-          if (contactLink) isAuthorizedCaregiver = true;
+          if (cgRow?.status === 'active') {
+            isAuthorizedCaregiver = true;
+          } else if (cgRow && cgRow.status && cgRow.status !== 'active') {
+            return jsonResponse({ error: 'Forbidden: Caregiver access has been revoked' }, 403);
+          }
+        } catch {}
+
+        if (!isAuthorizedCaregiver) {
+          const { data: ownerContacts } = await supabase
+            .from('emergency_contacts')
+            .select('id')
+            .eq('owner_user_id', ownerUserId)
+            .eq('is_enabled', true);
+
+          const ownerContactIds = (ownerContacts || []).map((c: any) => c.id);
+          if (ownerContactIds.length > 0) {
+            const { data: contactLink } = await supabase
+              .from('trusted_contact_users')
+              .select('id')
+              .eq('contact_user_id', callerUserId)
+              .in('contact_id', ownerContactIds)
+              .eq('status', 'active')
+              .maybeSingle();
+
+            if (contactLink) isAuthorizedCaregiver = true;
+          }
         }
 
         if (!isAuthorizedCaregiver && event.device_id) {
@@ -226,10 +244,21 @@ export async function handleEscalateEmergency(
       );
     }
 
-    // Transition status to escalating
+    // Transition status & lifecycle_state to ESCALATING cleanly
+    try {
+      if (typeof supabase.rpc === 'function') {
+        await supabase.rpc('transition_emergency_lifecycle', {
+          p_event_id: eventId,
+          p_to_state: 'ESCALATING',
+          p_actor_user_id: callerUserId,
+          p_actor_role: isServiceRole ? 'system' : 'owner',
+          p_reason: 'Escalation dispatched',
+        });
+      }
+    } catch {}
     await supabase
       .from('emergency_events')
-      .update({ status: 'escalating', updated_at: new Date().toISOString() })
+      .update({ status: 'escalating', lifecycle_state: 'ESCALATING', updated_at: new Date().toISOString() })
       .eq('id', eventId);
 
     const strategy = settings?.escalation_strategy || 'all';
@@ -364,10 +393,9 @@ export async function handleEscalateEmergency(
           contact_id: target.id,
           recipient_user_id: recipientUserId,
           notification_type: 'push',
-          status: success ? 'delivered' : 'failed',
+          status: success ? 'provider_accepted' : 'failed',
           provider_message_id: result?.data?.[0]?.id,
           sent_at: new Date().toISOString(),
-          delivered_at: success ? new Date().toISOString() : undefined,
           failed_at: !success ? new Date().toISOString() : undefined,
           failure_reason: !success ? 'Push provider delivery error' : undefined,
         });

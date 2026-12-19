@@ -382,6 +382,78 @@ export interface DeviceHealth {
 // Feature 4: False Alarm Feedback
 export type EmergencyFeedbackStatus = 'CONFIRMED_REAL' | 'FALSE_ALARM' | 'NOT_SURE';
 
+export type EmergencyLifecycleState =
+  | 'DETECTED'
+  | 'PERSISTED'
+  | 'NOTIFICATION_QUEUED'
+  | 'DISPATCHING'
+  | 'AWAITING_ACKNOWLEDGEMENT'
+  | 'ACKNOWLEDGED'
+  | 'RESPONDING'
+  | 'ESCALATING'
+  | 'RESOLVED'
+  | 'CANCELLED';
+
+export interface EmergencyDeliveryAttemptEntry {
+  id: string;
+  channel: 'expo_push' | 'android_native' | 'email_fallback' | 'sms' | 'voice_call' | string;
+  attemptNo: number;
+  deliveryStatus: string;
+  failureClassification?: string | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+  latencyMs?: number | null;
+  attemptedAt: string;
+}
+
+export interface EmergencyLifecycleAuditEntry {
+  id: string;
+  fromState?: string | null;
+  toState: string;
+  actorRole: string;
+  reason?: string | null;
+  createdAt: string;
+}
+
+export interface EmergencyMonitoringDetails {
+  eventId: string;
+  externalEventId?: string | null;
+  deviceId: string;
+  detectedAt: string;
+  serverReceivedAt?: string | null;
+  lifecycleState: EmergencyLifecycleState | string;
+  status: string;
+  isTest: boolean;
+  respondingActorName?: string | null;
+  respondingAt?: string | null;
+  resolvedAt?: string | null;
+  authorizedRecipients: Array<{
+    userId: string;
+    displayName: string;
+    role: string;
+  }>;
+  escalation?: {
+    id: string;
+    status: string;
+    delaySeconds: number;
+    strategy: string;
+    currentStep: number;
+    maxSteps: number;
+    nextEscalationAt?: string | null;
+    lastEscalatedAt?: string | null;
+    haltReason?: string | null;
+  } | null;
+  deliveryAttempts: EmergencyDeliveryAttemptEntry[];
+  lifecycleAudit: EmergencyLifecycleAuditEntry[];
+  acknowledgements: Array<{
+    id: string;
+    actorName?: string | null;
+    actorRole: string;
+    action: string;
+    createdAt: string;
+  }>;
+}
+
 export interface EmergencyFeedback {
   status: EmergencyFeedbackStatus;
   notes?: string;

@@ -66,6 +66,12 @@ export class EscalationEngineServiceClass {
   /**
    * Start escalation lifecycle for an emergency event.
    */
+  /**
+   * Synchronize foreground countdown display with server-authoritative
+   * `emergency_escalations.next_escalation_at`. Critical escalation itself
+   * executes server-side (`process-emergency-escalation`) even when the owner's
+   * mobile app is closed or offline.
+   */
   public async startEscalation(event: EmergencyEvent): Promise<void> {
     this.stopEscalation();
     this.currentEventId = event.eventId || event.id;
@@ -79,7 +85,7 @@ export class EscalationEngineServiceClass {
       return;
     }
 
-    // 2. If location sharing is enabled and not a test, query coordinates
+    // 2. If location sharing is enabled and not a test, enrich backend record asynchronously
     if (settings.shareLocationOnEmergency) {
       this.getCurrentLocation().then(async (loc) => {
         if (loc) {
@@ -88,7 +94,6 @@ export class EscalationEngineServiceClass {
           event.locationAccuracy = loc.accuracy;
           event.locationShared = true;
 
-          // Update backend emergency_events row
           try {
             await supabase
               .from('emergency_events')
@@ -110,6 +115,25 @@ export class EscalationEngineServiceClass {
       return;
     }
 
+    const eventKey = String(event.id || event.eventId || '');
+    const isServerUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventKey);
+
+    if (isServerUuid) {
+      await this.refreshServerCountdown(eventKey, event);
+      this.activeCountdownTimer = setInterval(() => {
+        if (this.remainingSeconds > 0) {
+          this.remainingSeconds -= 1;
+          this.onCountdownTickCallback?.(this.remainingSeconds);
+        }
+        // Re-sync display from server state every 4s or upon expiry; NEVER drive critical escalation solely from JS
+        if (this.remainingSeconds <= 0 || this.remainingSeconds % 4 === 0) {
+          this.refreshServerCountdown(eventKey, event);
+        }
+      }, 1000);
+      return;
+    }
+
+    // Local BLE / simulator non-UUID fallback countdown
     const delay = settings.escalationDelaySeconds || 30;
     this.remainingSeconds = delay;
     this.onCountdownTickCallback?.(this.remainingSeconds);
@@ -123,6 +147,39 @@ export class EscalationEngineServiceClass {
         this.triggerEscalation(event);
       }
     }, 1000);
+  }
+
+  private async refreshServerCountdown(eventId: string, event: EmergencyEvent): Promise<void> {
+    try {
+      if (typeof (supabase as any).rpc !== 'function') return;
+      const { data } = await (supabase as any).rpc('get_emergency_monitoring_details', {
+        p_event_id: eventId,
+      });
+      if (!data || data.error) return;
+
+      const escStatus = String(data.escalation?.status || '').toLowerCase();
+      const lifecycle = String(data.lifecycle_state || '').toUpperCase();
+
+      if (escStatus === 'escalating' || lifecycle === 'ESCALATING') {
+        this.remainingSeconds = 0;
+        this.onCountdownTickCallback?.(0);
+        this.onEscalationTriggeredCallback?.({ ...event, status: 'escalating' });
+        return;
+      }
+
+      if (['halted_acknowledged', 'halted_resolved', 'cancelled', 'completed', 'disabled', 'isolated_test'].includes(escStatus)) {
+        this.stopCountdownTimerOnly();
+        this.remainingSeconds = 0;
+        this.onCountdownTickCallback?.(0);
+        return;
+      }
+
+      if (data.escalation?.next_escalation_at) {
+        const secs = Math.max(0, Math.ceil((Date.parse(data.escalation.next_escalation_at) - Date.now()) / 1000));
+        this.remainingSeconds = secs;
+        this.onCountdownTickCallback?.(secs);
+      }
+    } catch {}
   }
 
   private stopCountdownTimerOnly() {

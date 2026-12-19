@@ -33,6 +33,8 @@ import {
 import { EmergencySoundService } from '../services/EmergencySoundService';
 import { deviceService } from '../services/DeviceCommunicationService';
 import { EscalationEngineService } from '../services/EscalationEngineService';
+import { EmergencyContactService } from '../services/EmergencyContactService';
+import { EmergencyMonitoringDetails } from '../types';
 import { FalseAlarmFeedbackModal } from '../components/FalseAlarmFeedbackModal';
 import { BluetoothService } from '../services/bluetoothService';
 
@@ -47,6 +49,7 @@ export const EmergencyScreen: React.FC = () => {
   const [feedbackModalInfo, setFeedbackModalInfo] = useState<{ eventId: string; deviceId: string } | null>(null);
   const [pulseAnim] = useState(new Animated.Value(1));
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null);
+  const [monitoringDetails, setMonitoringDetails] = useState<EmergencyMonitoringDetails | null>(null);
 
   useEffect(() => {
     if (activeEmergency) {
@@ -89,6 +92,29 @@ export const EmergencyScreen: React.FC = () => {
     return () => {
       EmergencySoundService.stopAll();
       EscalationEngineService.stopEscalation();
+    };
+  }, [activeEmergency?.id, activeEmergency?.eventId]);
+
+  useEffect(() => {
+    let active = true;
+    const targetId = activeEmergency?.id || activeEmergency?.eventId;
+    if (!targetId) {
+      setMonitoringDetails(null);
+      return;
+    }
+
+    const loadDetails = async () => {
+      const details = await EmergencyContactService.getEmergencyMonitoringDetails(targetId);
+      if (active && details) {
+        setMonitoringDetails(details);
+      }
+    };
+    loadDetails();
+    const poll = setInterval(loadDetails, 5000);
+
+    return () => {
+      active = false;
+      clearInterval(poll);
     };
   }, [activeEmergency?.id, activeEmergency?.eventId]);
 
@@ -382,7 +408,7 @@ export const EmergencyScreen: React.FC = () => {
             <View style={styles.vitalDivider} />
 
             <View style={styles.vitalRow}>
-              <Text style={styles.vitalLabel}>Status:</Text>
+              <Text style={styles.vitalLabel}>Lifecycle State:</Text>
               <Text
                 style={[
                   styles.vitalValueStatus,
@@ -391,7 +417,7 @@ export const EmergencyScreen: React.FC = () => {
                   isTest && { color: '#2563EB' },
                 ]}
               >
-                {String(activeEmergency.status).toUpperCase()}
+                {String(monitoringDetails?.lifecycleState || activeEmergency.status).toUpperCase()}
               </Text>
             </View>
 
@@ -402,6 +428,80 @@ export const EmergencyScreen: React.FC = () => {
               <Text style={styles.vitalValue}>{detectedTimeString}</Text>
             </View>
           </View>
+
+          {/* Phase 4 Server-Authoritative Delivery & Escalation Telemetry (Sanitized) */}
+          {monitoringDetails && (
+            <View style={{
+              backgroundColor: '#0F172A',
+              borderRadius: 16,
+              borderWidth: 1,
+              borderColor: '#334155',
+              padding: 14,
+              marginBottom: spacing.md,
+              gap: 8,
+            }}>
+              <Text style={{ fontSize: 12, fontWeight: '800', color: '#93C5FD', textTransform: 'uppercase', letterSpacing: 0.6 }}>
+                Server Delivery & Escalation Telemetry
+              </Text>
+
+              {monitoringDetails.escalation && (
+                <Text style={{ fontSize: 12, color: '#E2E8F0' }}>
+                  Escalation: <Text style={{ fontWeight: '700', color: '#FBBF24' }}>{monitoringDetails.escalation.status.toUpperCase()}</Text>
+                  {' '}• Step {monitoringDetails.escalation.currentStep}/{monitoringDetails.escalation.maxSteps}
+                  {monitoringDetails.escalation.haltReason ? ` (${monitoringDetails.escalation.haltReason})` : ''}
+                </Text>
+              )}
+
+              {monitoringDetails.authorizedRecipients.length > 0 && (
+                <Text style={{ fontSize: 12, color: '#CBD5E1' }}>
+                  Authorized Recipients ({monitoringDetails.authorizedRecipients.length}):{' '}
+                  {monitoringDetails.authorizedRecipients.map((r) => `${r.displayName} (${r.role})`).join(', ')}
+                </Text>
+              )}
+
+              {monitoringDetails.deliveryAttempts.some((a) =>
+                ['failed', 'retrying', 'dead_letter', 'provider_rejected', 'expired'].includes(a.deliveryStatus)
+              ) && (
+                <View style={{ backgroundColor: '#7F1D1D', borderRadius: 8, padding: 8, borderWidth: 1, borderColor: '#EF4444' }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#FECACA' }}>
+                    Communication Notice: One or more push attempts encountered errors and entered server retry/dead-letter handling.
+                  </Text>
+                </View>
+              )}
+
+              {monitoringDetails.deliveryAttempts.length > 0 ? (
+                <View style={{ gap: 4, marginTop: 2 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#94A3B8' }}>
+                    Notification Attempts ({monitoringDetails.deliveryAttempts.length}):
+                  </Text>
+                  {monitoringDetails.deliveryAttempts.slice(0, 4).map((att) => (
+                    <Text key={att.id} style={{ fontSize: 11, color: '#E2E8F0' }}>
+                      • #{att.attemptNo} {att.channel}: {EmergencyContactService.formatDeliveryStatusLabel(att.deliveryStatus)}
+                      {typeof att.latencyMs === 'number' ? ` (${att.latencyMs}ms)` : ''}
+                      {att.errorMessage ? ` — ${att.errorMessage}` : ''}
+                    </Text>
+                  ))}
+                </View>
+              ) : (
+                <Text style={{ fontSize: 11, color: '#94A3B8' }}>
+                  No cloud push delivery attempts recorded yet.
+                </Text>
+              )}
+
+              {monitoringDetails.lifecycleAudit.length > 0 && (
+                <View style={{ gap: 3, marginTop: 2, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 6 }}>
+                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#94A3B8' }}>
+                    Lifecycle & Resolution Audit:
+                  </Text>
+                  {monitoringDetails.lifecycleAudit.slice(-3).map((ev) => (
+                    <Text key={ev.id} style={{ fontSize: 11, color: '#CBD5E1' }}>
+                      • {ev.toState} ({ev.actorRole}): {ev.reason || 'State updated'}
+                    </Text>
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
 
           {/* Location Box (if shared) */}
           {activeEmergency.locationShared && activeEmergency.locationLat && activeEmergency.locationLng && (

@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(55);
+SELECT plan(65);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -482,6 +482,124 @@ SELECT is(
   (SELECT is_active FROM public.notification_devices WHERE push_token = 'ExponentPushToken[PGTAP_OWNER_PHONE_1]' LIMIT 1),
   true,
   'Logging out caregiver phone leaves owner phone push token active'
+);
+
+-- 10. Phase 4 Emergency Lifecycle State Machine, Outbox Receipts, Crash Recovery & Server Escalation (Assertions 56-65)
+SELECT has_table('public', 'emergency_escalations', 'Phase 4 emergency_escalations table exists');
+
+SELECT is(
+  (public.ingest_emergency_atomic(
+    '77777777-4444-4444-8444-444444444444'::uuid,
+    'WSG-PGTAP-2C',
+    '11111111-1111-4111-8111-111111111111'::uuid,
+    'EVT-PHASE4-1',
+    'emergency',
+    'critical',
+    'fall_or_immobility',
+    'RADAR_FALL',
+    false,
+    now(),
+    now(),
+    '500',
+    500,
+    NULL, NULL, false, '{}'::jsonb, 'Emergency', 'Phase 4 body'
+  ) ->> 'escalation_status'),
+  'scheduled',
+  'ingest_emergency_atomic schedules server-side escalation atomically in PostgreSQL'
+);
+
+SELECT is(
+  (SELECT (public.transition_emergency_lifecycle(
+    '77777777-4444-4444-8444-444444444444'::uuid,
+    'DISPATCHING',
+    NULL, 'worker', 'Worker started dispatch', '{}'::jsonb
+  ) ->> 'to_state')),
+  'DISPATCHING',
+  'transition_emergency_lifecycle advances NOTIFICATION_QUEUED to DISPATCHING'
+);
+
+-- Claim due escalation with past deadline, verify second concurrent claim yields zero duplicates
+UPDATE public.emergency_escalations
+SET next_escalation_at = now() - interval '5 seconds'
+WHERE emergency_event_id = '77777777-4444-4444-8444-444444444444'::uuid;
+
+SELECT is(
+  (SELECT count(*)::int FROM public.claim_due_emergency_escalations('worker-p4-1', 10, 45, now())
+   WHERE emergency_event_id = '77777777-4444-4444-8444-444444444444'::uuid),
+  1,
+  'claim_due_emergency_escalations claims due escalation job exclusively'
+);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.claim_due_emergency_escalations('worker-p4-2', 10, 45, now())
+   WHERE emergency_event_id = '77777777-4444-4444-8444-444444444444'::uuid),
+  0,
+  'Concurrent claim_due_emergency_escalations skips already leased job'
+);
+
+-- Simulate worker crash on outbox job -> claim_emergency_outbox_jobs recovers stale lease cleanly
+INSERT INTO public.emergency_notification_outbox (
+  emergency_event_id, device_id, recipient_user_id, push_token, channel,
+  payload, status, attempts, lease_owner, lease_expires_at, next_attempt_at
+) VALUES (
+  '77777777-4444-4444-8444-444444444444'::uuid, 'WSG-PGTAP-2C', '11111111-1111-4111-8111-111111111111'::uuid,
+  'ExponentPushToken[CRASHED_LEASE_TOK]', 'expo_push', '{}'::jsonb,
+  'processing', 1, 'dead-worker', now() - interval '2 minutes', now() - interval '2 minutes'
+) ON CONFLICT (emergency_event_id, recipient_user_id, push_token) DO NOTHING;
+
+SELECT is(
+  (SELECT recovered_from_crash FROM public.claim_emergency_outbox_jobs('worker-recovery-1', 20, 45, now())
+   WHERE push_token = 'ExponentPushToken[CRASHED_LEASE_TOK]' LIMIT 1),
+  true,
+  'claim_emergency_outbox_jobs reclaims abandoned job after worker lease expiry'
+);
+
+-- Invalid token reconciliation writes dead_letter & deactivates bad push token
+SELECT is(
+  (public.reconcile_emergency_outbox_attempt(
+    (SELECT id FROM public.emergency_notification_outbox WHERE push_token = 'ExponentPushToken[PGTAP_OWNER_PHONE_1]' AND emergency_event_id = '77777777-4444-4444-8444-444444444444'::uuid LIMIT 1),
+    'invalid_token', NULL, 'DeviceNotRegistered', 'Token expired at APNs/FCM', 42, now()
+  ) ->> 'status'),
+  'dead_letter',
+  'reconcile_emergency_outbox_attempt marks DeviceNotRegistered as dead_letter'
+);
+
+-- Active caregiver synchronized acknowledgement halts unattended server escalation
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (public.acknowledge_emergency_synchronized(
+    '77777777-4444-4444-8444-444444444444'::uuid, 'responding', 'Phase4 Caregiver'
+  ) ->> 'escalation_halted')::boolean,
+  true,
+  'Caregiver acknowledgement halts pending unattended server escalation cleanly'
+);
+
+SELECT is(
+  ((public.get_emergency_monitoring_details('77777777-4444-4444-8444-444444444444'::uuid)::text) NOT LIKE '%ExponentPushToken[%'),
+  true,
+  'get_emergency_monitoring_details strips raw ExponentPushToken credentials from client payload'
+);
+
+RESET ROLE;
+
+-- Terminal state RESOLVED rejects transition back to ESCALATING
+SELECT is(
+  (SELECT (public.transition_emergency_lifecycle(
+    '77777777-4444-4444-8444-444444444444'::uuid, 'RESOLVED', '11111111-1111-4111-8111-111111111111'::uuid, 'owner', 'Verified safe', '{}'::jsonb
+  ) ->> 'to_state')),
+  'RESOLVED',
+  'Owner transition to RESOLVED succeeds'
+);
+
+SELECT is(
+  (SELECT (public.transition_emergency_lifecycle(
+    '77777777-4444-4444-8444-444444444444'::uuid, 'ESCALATING', NULL, 'worker', 'Stale worker replay', '{}'::jsonb
+  ) ->> 'error')),
+  'INVALID_STATE_TRANSITION',
+  'Terminal state RESOLVED safely rejects stale/invalid transition to ESCALATING'
 );
 
 SELECT * FROM finish();

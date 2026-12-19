@@ -52,3 +52,6 @@ verify_jwt = false
 
 [functions.send-caregiver-test-alert]
 verify_jwt = true
+
+[functions.process-emergency-escalation]
+verify_jwt = false

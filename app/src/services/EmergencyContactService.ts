@@ -740,6 +740,137 @@ class EmergencyContactServiceClass {
       return [];
     }
   }
+
+  /**
+   * Format server delivery status into an honest human-readable label.
+   * Never claims user delivery or read confirmation solely on provider HTTP 200 acceptance.
+   */
+  public formatDeliveryStatusLabel(status: string): string {
+    switch (String(status || '').toLowerCase()) {
+      case 'queued':
+      case 'pending':
+        return 'Queued on Server';
+      case 'dispatching':
+      case 'processing':
+        return 'Dispatching...';
+      case 'provider_accepted':
+      case 'sent':
+        return 'Provider Accepted (Awaiting Receipt)';
+      case 'delivery_receipt_ok':
+      case 'delivered':
+        return 'Push Receipt Verified';
+      case 'device_acknowledged':
+        return 'Device Notification Received';
+      case 'human_acknowledged':
+      case 'opened':
+        return 'Human Acknowledged';
+      case 'retrying':
+        return 'Retrying (Transient Failure)';
+      case 'provider_rejected':
+        return 'Rejected by Provider (Token Invalid)';
+      case 'dead_letter':
+      case 'failed':
+        return 'Delivery Failed';
+      case 'expired':
+        return 'Expired';
+      default:
+        return String(status || 'Unknown');
+    }
+  }
+
+  /**
+   * Fetches sanitized server-authoritative emergency monitoring telemetry
+   * (lifecycle state, authorized recipients, delivery attempts, escalation progress).
+   * Raw push tokens and secrets are stripped server-side.
+   */
+  public async getEmergencyMonitoringDetails(
+    eventId: string
+  ): Promise<import('../types').EmergencyMonitoringDetails | null> {
+    try {
+      const cleanId = String(eventId || '').trim();
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cleanId);
+      if (!isUuid || typeof (supabase as any).rpc !== 'function') {
+        return null;
+      }
+
+      const { data, error } = await (supabase as any).rpc('get_emergency_monitoring_details', {
+        p_event_id: cleanId,
+      });
+
+      if (error || !data || data.error) {
+        return null;
+      }
+
+      return {
+        eventId: String(data.event_id || cleanId),
+        externalEventId: data.external_event_id || null,
+        deviceId: String(data.device_id || ''),
+        detectedAt: String(data.detected_at || ''),
+        serverReceivedAt: data.server_received_at || null,
+        lifecycleState: String(data.lifecycle_state || 'PERSISTED'),
+        status: String(data.status || 'active'),
+        isTest: Boolean(data.is_test),
+        respondingActorName: data.responding_actor_name || null,
+        respondingAt: data.responding_at || null,
+        resolvedAt: data.resolved_at || null,
+        authorizedRecipients: Array.isArray(data.authorized_recipients)
+          ? data.authorized_recipients.map((r: any) => ({
+              userId: String(r.user_id || ''),
+              displayName: String(r.display_name || 'Authorized User'),
+              role: String(r.role || 'caregiver'),
+            }))
+          : [],
+        escalation: data.escalation
+          ? {
+              id: String(data.escalation.id || ''),
+              status: String(data.escalation.status || 'scheduled'),
+              delaySeconds: Number(data.escalation.delay_seconds || 30),
+              strategy: String(data.escalation.strategy || 'all'),
+              currentStep: Number(data.escalation.current_step || 0),
+              maxSteps: Number(data.escalation.max_steps || 3),
+              nextEscalationAt: data.escalation.next_escalation_at || null,
+              lastEscalatedAt: data.escalation.last_escalated_at || null,
+              haltReason: data.escalation.halt_reason || null,
+            }
+          : null,
+        deliveryAttempts: Array.isArray(data.delivery_attempts)
+          ? data.delivery_attempts.map((a: any) => ({
+              id: String(a.id || ''),
+              channel: String(a.channel || 'expo_push'),
+              attemptNo: Number(a.attempt_no || 1),
+              deliveryStatus: String(a.delivery_status || 'queued'),
+              failureClassification: a.failure_classification || null,
+              errorCode: a.error_code || null,
+              errorMessage: a.error_message || null,
+              latencyMs: typeof a.latency_ms === 'number' ? a.latency_ms : null,
+              attemptedAt: String(a.attempted_at || ''),
+            }))
+          : [],
+        lifecycleAudit: Array.isArray(data.lifecycle_audit)
+          ? data.lifecycle_audit.map((l: any) => ({
+              id: String(l.id || ''),
+              fromState: l.from_state || null,
+              toState: String(l.to_state || ''),
+              actorRole: String(l.actor_role || 'system'),
+              reason: l.reason || null,
+              createdAt: String(l.created_at || ''),
+            }))
+          : [],
+        acknowledgements: Array.isArray(data.acknowledgements)
+          ? data.acknowledgements.map((ack: any) => ({
+              id: String(ack.id || ''),
+              actorName: ack.actor_name || null,
+              actorRole: String(ack.actor_role || 'caregiver'),
+              action: String(ack.action || 'responding'),
+              createdAt: String(ack.created_at || ''),
+            }))
+          : [],
+      };
+    } catch (err) {
+      console.warn('[EmergencyContactService] getEmergencyMonitoringDetails error:', err);
+      return null;
+    }
+  }
 }
 
 export const EmergencyContactService = new EmergencyContactServiceClass();
