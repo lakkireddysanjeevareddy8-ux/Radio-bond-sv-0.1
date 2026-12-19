@@ -419,7 +419,7 @@ describe('Phase 4 Emergency State Machine, Durable Outbox, Escalation & Recovery
     expect(m17).toContain('claim_due_emergency_escalations');
     expect(m17).toContain('get_emergency_monitoring_details');
     expect(m17Rb).toContain('DROP TABLE IF EXISTS public.emergency_escalations');
-    expect(pgtap).toContain('SELECT plan(65);');
+    expect(pgtap).toContain('SELECT plan(66);');
     expect(ci).toContain('process-emergency-escalation/index.ts');
   });
 });
