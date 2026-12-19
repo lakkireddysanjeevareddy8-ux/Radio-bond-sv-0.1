@@ -15,6 +15,12 @@
 --      - get_my_shared_devices()
 -- ============================================================================
 
+-- 0. Ensure device_health optional telemetry columns exist across both fresh & upgraded installs
+ALTER TABLE IF EXISTS public.device_health
+    ADD COLUMN IF NOT EXISTS radar_status TEXT DEFAULT 'OK',
+    ADD COLUMN IF NOT EXISTS wifi_status TEXT DEFAULT 'OFFLINE',
+    ADD COLUMN IF NOT EXISTS ble_status TEXT DEFAULT 'IDLE';
+
 -- 1. Unify bound legacy trusted_contacts cleanly into device_caregivers
 INSERT INTO public.device_caregivers (
     device_id,
@@ -231,7 +237,8 @@ DECLARE
     v_is_owner BOOLEAN := false;
     v_can_ack BOOLEAN := false;
     v_role TEXT := 'caregiver';
-    v_clean_action TEXT := CASE WHEN lower(trim(COALESCE(p_action, 'responding'))) = 'acknowledged' THEN 'acknowledged' ELSE 'responding' END;
+    v_raw_action TEXT := lower(trim(COALESCE(p_action, 'responding')));
+    v_clean_action TEXT;
     v_actor_email TEXT := NULLIF(trim(COALESCE(auth.jwt() ->> 'email', '')), '');
     v_effective_name TEXT;
     v_now TIMESTAMPTZ := now();
@@ -239,6 +246,11 @@ BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'UNAUTHORIZED: Authentication required';
     END IF;
+
+    IF v_raw_action NOT IN ('acknowledged', 'responding') THEN
+        RAISE EXCEPTION 'FORBIDDEN: Caregiver synchronized acknowledgement only permits acknowledged or responding';
+    END IF;
+    v_clean_action := v_raw_action;
 
     SELECT * INTO v_ev FROM public.emergency_events WHERE id = p_event_id FOR UPDATE;
     IF NOT FOUND THEN
@@ -363,7 +375,10 @@ BEGIN
     GET DIAGNOSTICS v_dpt_count = ROW_COUNT;
 
     RETURN jsonb_build_object(
+        'success', true,
         'deactivated', (v_nd_count > 0 OR v_dpt_count > 0),
+        'deactivated_notification_devices', v_nd_count,
+        'deactivated_device_push_tokens', v_dpt_count,
         'notification_devices_updated', v_nd_count,
         'device_push_tokens_updated', v_dpt_count
     );
@@ -374,6 +389,7 @@ REVOKE ALL ON FUNCTION public.deactivate_user_push_token(TEXT) FROM PUBLIC, anon
 GRANT EXECUTE ON FUNCTION public.deactivate_user_push_token(TEXT) TO authenticated, service_role;
 
 -- 6. Unified Caregiver Shared Devices Read RPC (strictly scoped to caller's verified memberships)
+DROP FUNCTION IF EXISTS public.get_my_shared_devices();
 CREATE OR REPLACE FUNCTION public.get_my_shared_devices()
 RETURNS TABLE (
     device_id TEXT,
@@ -382,6 +398,7 @@ RETURNS TABLE (
     room TEXT,
     firmware_version TEXT,
     last_seen TIMESTAMPTZ,
+    role TEXT,
     caregiver_role TEXT,
     can_view_telemetry BOOLEAN,
     can_acknowledge BOOLEAN,
@@ -390,7 +407,9 @@ RETURNS TABLE (
     wifi_status TEXT,
     ble_status TEXT,
     radar_status TEXT,
-    battery_pct INTEGER
+    battery_pct INTEGER,
+    monitoring_status TEXT,
+    has_active_emergency BOOLEAN
 )
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -411,6 +430,7 @@ BEGIN
         COALESCE(d.room, 'Shared Washroom') AS room,
         d.firmware_version,
         d.last_seen,
+        dc.role AS role,
         dc.role AS caregiver_role,
         dc.can_view_telemetry,
         dc.can_acknowledge,
@@ -419,7 +439,19 @@ BEGIN
         dh.wifi_status,
         dh.ble_status,
         dh.radar_status,
-        dh.battery_pct
+        dh.battery_pct,
+        CASE
+            WHEN COALESCE(dh.last_seen_at, d.last_seen) IS NOT NULL
+             AND COALESCE(dh.last_seen_at, d.last_seen) >= now() - interval '90 seconds'
+            THEN 'active'
+            ELSE 'offline'
+        END AS monitoring_status,
+        EXISTS (
+            SELECT 1 FROM public.emergency_events ee
+            WHERE ee.device_id = d.id
+              AND COALESCE(ee.is_test, false) = false
+              AND lower(ee.status) IN ('active', 'detected', 'escalating', 'acknowledged', 'responding')
+        ) AS has_active_emergency
     FROM public.device_caregivers dc
     JOIN public.devices d ON d.id = dc.device_id
     LEFT JOIN public.device_health dh ON dh.device_id = d.id
