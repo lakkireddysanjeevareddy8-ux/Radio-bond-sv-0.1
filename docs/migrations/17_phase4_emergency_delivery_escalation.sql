@@ -5,6 +5,46 @@
 -- ============================================================================
 
 -- 1. Extend emergency_events with server-authoritative lifecycle state
+-- Update guard function first so any existing-row lifecycle backfill runs safely
+CREATE OR REPLACE FUNCTION public.guard_emergency_events_caregiver_update()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_uid UUID := auth.uid();
+BEGIN
+    IF current_setting('role', true) = 'service_role'
+       OR current_user IN ('postgres', 'supabase_admin')
+       OR COALESCE(current_setting('wsg.allow_lifecycle_transition', true), '') = 'on'
+       OR (v_uid IS NOT NULL AND v_uid = OLD.owner_user_id) THEN
+        RETURN NEW;
+    END IF;
+
+    IF NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id
+       OR NEW.device_id IS DISTINCT FROM OLD.device_id
+       OR NEW.is_test IS DISTINCT FROM OLD.is_test
+       OR NEW.source IS DISTINCT FROM OLD.source
+       OR NEW.external_event_id IS DISTINCT FROM OLD.external_event_id THEN
+        RAISE EXCEPTION 'FORBIDDEN: Caregivers cannot alter emergency ownership or metadata fields'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF OLD.is_test = true OR OLD.source = 'test' THEN
+        RAISE EXCEPTION 'FORBIDDEN: Test events are isolated from caregiver updates'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF NEW.status IS DISTINCT FROM 'acknowledged' THEN
+        RAISE EXCEPTION 'FORBIDDEN: Caregivers may only acknowledge real emergencies'
+            USING ERRCODE = '42501';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
 ALTER TABLE public.emergency_events
     ADD COLUMN IF NOT EXISTS lifecycle_state TEXT NOT NULL DEFAULT 'PERSISTED';
 
@@ -26,32 +66,38 @@ ALTER TABLE public.emergency_events
     );
 
 -- Backfill lifecycle_state cleanly from existing status values
-UPDATE public.emergency_events
-SET lifecycle_state = CASE lower(COALESCE(status, 'active'))
-    WHEN 'detected' THEN 'DETECTED'
-    WHEN 'escalating' THEN 'ESCALATING'
-    WHEN 'acknowledged' THEN 'ACKNOWLEDGED'
-    WHEN 'responding' THEN 'RESPONDING'
-    WHEN 'resolved' THEN 'RESOLVED'
-    WHEN 'cancelled' THEN 'CANCELLED'
-    ELSE 'AWAITING_ACKNOWLEDGEMENT'
-END
-WHERE lifecycle_state = 'PERSISTED';
+DO $$
+BEGIN
+    PERFORM set_config('wsg.allow_lifecycle_transition', 'on', true);
+    UPDATE public.emergency_events
+    SET lifecycle_state = CASE lower(COALESCE(status, 'active'))
+        WHEN 'detected' THEN 'DETECTED'
+        WHEN 'escalating' THEN 'ESCALATING'
+        WHEN 'acknowledged' THEN 'ACKNOWLEDGED'
+        WHEN 'responding' THEN 'RESPONDING'
+        WHEN 'resolved' THEN 'RESOLVED'
+        WHEN 'cancelled' THEN 'CANCELLED'
+        ELSE 'AWAITING_ACKNOWLEDGEMENT'
+    END
+    WHERE lifecycle_state = 'PERSISTED';
+    PERFORM set_config('wsg.allow_lifecycle_transition', 'off', true);
+END $$;
 
 -- Also ensure status constraint allows 'responding' cleanly alongside existing values
 DO $$
 DECLARE
-    v_ev_con TEXT;
+    v_ev_con RECORD;
 BEGIN
-    SELECT c.conname INTO v_ev_con
-    FROM pg_constraint c
-    WHERE c.conrelid = 'public.emergency_events'::regclass
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%''detected''%'
-      AND pg_get_constraintdef(c.oid) NOT LIKE '%lifecycle_state%';
-    IF v_ev_con IS NOT NULL THEN
-        EXECUTE format('ALTER TABLE public.emergency_events DROP CONSTRAINT %I', v_ev_con);
-    END IF;
+    FOR v_ev_con IN
+        SELECT c.conname
+        FROM pg_constraint c
+        WHERE c.conrelid = 'public.emergency_events'::regclass
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE '%''detected''%'
+          AND pg_get_constraintdef(c.oid) NOT LIKE '%lifecycle_state%'
+    LOOP
+        EXECUTE format('ALTER TABLE public.emergency_events DROP CONSTRAINT %I', v_ev_con.conname);
+    END LOOP;
 END $$;
 
 ALTER TABLE public.emergency_events
@@ -125,45 +171,6 @@ REVOKE ALL ON public.emergency_lifecycle_audit FROM PUBLIC, anon;
 GRANT SELECT ON public.emergency_lifecycle_audit TO authenticated;
 
 -- 3. Valid Lifecycle State Transition Enforcer (with scoped trigger guard for system/worker transitions)
-CREATE OR REPLACE FUNCTION public.guard_emergency_events_caregiver_update()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
-AS $$
-DECLARE
-    v_uid UUID := auth.uid();
-BEGIN
-    IF current_setting('role', true) = 'service_role'
-       OR current_user IN ('postgres', 'supabase_admin')
-       OR COALESCE(current_setting('wsg.allow_lifecycle_transition', true), '') = 'on'
-       OR (v_uid IS NOT NULL AND v_uid = OLD.owner_user_id) THEN
-        RETURN NEW;
-    END IF;
-
-    IF NEW.owner_user_id IS DISTINCT FROM OLD.owner_user_id
-       OR NEW.device_id IS DISTINCT FROM OLD.device_id
-       OR NEW.is_test IS DISTINCT FROM OLD.is_test
-       OR NEW.source IS DISTINCT FROM OLD.source
-       OR NEW.external_event_id IS DISTINCT FROM OLD.external_event_id THEN
-        RAISE EXCEPTION 'FORBIDDEN: Caregivers cannot alter emergency ownership or metadata fields'
-            USING ERRCODE = '42501';
-    END IF;
-
-    IF OLD.is_test = true OR OLD.source = 'test' THEN
-        RAISE EXCEPTION 'FORBIDDEN: Test events are isolated from caregiver updates'
-            USING ERRCODE = '42501';
-    END IF;
-
-    IF NEW.status IS DISTINCT FROM 'acknowledged' THEN
-        RAISE EXCEPTION 'FORBIDDEN: Caregivers may only acknowledge real emergencies'
-            USING ERRCODE = '42501';
-    END IF;
-
-    RETURN NEW;
-END;
-$$;
-
 CREATE OR REPLACE FUNCTION public.transition_emergency_lifecycle(
     p_event_id UUID,
     p_to_state TEXT,
@@ -309,16 +316,17 @@ ALTER TABLE public.emergency_notification_outbox
 
 DO $$
 DECLARE
-    v_con TEXT;
+    v_con RECORD;
 BEGIN
-    SELECT c.conname INTO v_con
-    FROM pg_constraint c
-    WHERE c.conrelid = 'public.emergency_notification_outbox'::regclass
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%dead_letter%';
-    IF v_con IS NOT NULL THEN
-        EXECUTE format('ALTER TABLE public.emergency_notification_outbox DROP CONSTRAINT %I', v_con);
-    END IF;
+    FOR v_con IN
+        SELECT c.conname
+        FROM pg_constraint c
+        WHERE c.conrelid = 'public.emergency_notification_outbox'::regclass
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE '%dead_letter%'
+    LOOP
+        EXECUTE format('ALTER TABLE public.emergency_notification_outbox DROP CONSTRAINT %I', v_con.conname);
+    END LOOP;
 END $$;
 
 ALTER TABLE public.emergency_notification_outbox
@@ -367,16 +375,17 @@ CREATE INDEX IF NOT EXISTS idx_emergency_outbox_lease_recovery
 -- Update emergency_notifications status CHECK cleanly to distinguish transport/receipt/human ACK
 DO $$
 DECLARE
-    v_ncon TEXT;
+    v_ncon RECORD;
 BEGIN
-    SELECT c.conname INTO v_ncon
-    FROM pg_constraint c
-    WHERE c.conrelid = 'public.emergency_notifications'::regclass
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%status%delivered%';
-    IF v_ncon IS NOT NULL THEN
-        EXECUTE format('ALTER TABLE public.emergency_notifications DROP CONSTRAINT %I', v_ncon);
-    END IF;
+    FOR v_ncon IN
+        SELECT c.conname
+        FROM pg_constraint c
+        WHERE c.conrelid = 'public.emergency_notifications'::regclass
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE '%status%delivered%'
+    LOOP
+        EXECUTE format('ALTER TABLE public.emergency_notifications DROP CONSTRAINT %I', v_ncon.conname);
+    END LOOP;
 END $$;
 
 ALTER TABLE public.emergency_notifications
@@ -401,16 +410,17 @@ ALTER TABLE public.emergency_notifications
 
 DO $$
 DECLARE
-    v_tcon TEXT;
+    v_tcon RECORD;
 BEGIN
-    SELECT c.conname INTO v_tcon
-    FROM pg_constraint c
-    WHERE c.conrelid = 'public.emergency_notifications'::regclass
-      AND c.contype = 'c'
-      AND pg_get_constraintdef(c.oid) LIKE '%notification_type%';
-    IF v_tcon IS NOT NULL THEN
-        EXECUTE format('ALTER TABLE public.emergency_notifications DROP CONSTRAINT %I', v_tcon);
-    END IF;
+    FOR v_tcon IN
+        SELECT c.conname
+        FROM pg_constraint c
+        WHERE c.conrelid = 'public.emergency_notifications'::regclass
+          AND c.contype = 'c'
+          AND pg_get_constraintdef(c.oid) LIKE '%notification_type%'
+    LOOP
+        EXECUTE format('ALTER TABLE public.emergency_notifications DROP CONSTRAINT %I', v_tcon.conname);
+    END LOOP;
 END $$;
 
 ALTER TABLE public.emergency_notifications
@@ -848,6 +858,7 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+#variable_conflict use_column
 DECLARE
     v_lease_until TIMESTAMPTZ := p_now + make_interval(secs => GREATEST(10, LEAST(300, p_lease_seconds)));
 BEGIN
@@ -1256,6 +1267,7 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+#variable_conflict use_column
 DECLARE
     v_lease_until TIMESTAMPTZ := p_now + make_interval(secs => GREATEST(10, LEAST(300, p_lease_seconds)));
 BEGIN
@@ -1397,9 +1409,9 @@ BEGIN
     )), '[]'::jsonb)
     INTO v_recipients
     FROM (
-        SELECT v_dev.owner_user_id AS uid, 'Device Owner' AS label, 'owner' AS role
+        SELECT v_dev.owner_user_id AS uid, 'Device Owner'::text AS label, 'owner'::text AS role
         UNION
-        SELECT dc.caregiver_user_id AS uid, COALESCE(dc.display_name, 'Family Caregiver') AS label, dc.role
+        SELECT dc.caregiver_user_id AS uid, COALESCE(dc.display_name, 'Family Caregiver')::text AS label, dc.role::text AS role
         FROM public.device_caregivers dc
         WHERE COALESCE(v_ev.is_test, false) = false
           AND dc.device_id = v_dev.id
