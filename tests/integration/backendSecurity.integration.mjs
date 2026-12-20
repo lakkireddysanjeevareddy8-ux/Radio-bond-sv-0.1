@@ -397,7 +397,7 @@ async function run() {
     });
     assert.equal(rEscRun1.status, 200);
     const jEscRun1 = await rEscRun1.json();
-    assert.ok(jEscRun1.escalationsClaimed >= 1, 'Server escalation worker claims overdue escalation without mobile app');
+    assert.ok((jEscRun1.summary?.escalationsClaimed ?? 0) >= 1, 'Server escalation worker claims overdue escalation without mobile app');
 
     // Caregiver acknowledges remotely -> synchronizes state & halts server escalation cleanly (without silencing physical siren)
     const { data: ackRes, error: ackErr } = await pendingCg.client.rpc('acknowledge_emergency_synchronized', {
