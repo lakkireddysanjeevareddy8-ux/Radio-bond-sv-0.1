@@ -97,6 +97,12 @@ export const SettingsScreen: React.FC = () => {
     signOut,
     setActiveEmergency,
     escalationLogs,
+    themePreference,
+    setThemePreference,
+    reducedMotionEnabled,
+    setReducedMotionEnabled,
+    largeTextEnabled,
+    setLargeTextEnabled,
   } = useAppStore();
 
   const {
@@ -1323,6 +1329,64 @@ export const SettingsScreen: React.FC = () => {
               </TouchableOpacity>
             </View>
           )}
+        </Collapsible>
+
+        {/* Display, Accessibility & Data Scope Legend */}
+        <Collapsible
+          title="Display & accessibility"
+          subtitle="Theme (Light / Dark / System), reduced motion, dynamic text & storage scope"
+          icon={<IconBadge icon={<Sliders size={18} color={colors.primaryDark} />} tone="primary" size={36} />}
+          defaultOpen={false}
+          style={{ marginTop: spacing.sm }}
+        >
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: spacing.md }}>
+            {(['light', 'dark', 'system'] as const).map((mode) => (
+              <TouchableOpacity
+                key={mode}
+                onPress={() => setThemePreference(mode)}
+                accessibilityRole="button"
+                accessibilityLabel={`Set appearance theme to ${mode}`}
+                style={{
+                  flex: 1,
+                  minHeight: 48,
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  borderRadius: borderRadius.md,
+                  borderWidth: 1,
+                  borderColor: themePreference === mode ? colors.primary : colors.border,
+                  backgroundColor: themePreference === mode ? colors.primarySoft : colors.surfaceAlt,
+                }}
+              >
+                <Text style={{ fontWeight: '700', color: themePreference === mode ? colors.primaryText : colors.textPrimary, textTransform: 'capitalize' }}>
+                  {mode}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <ToggleRow
+            label="Reduce Emergency Pulse Motion"
+            value={reducedMotionEnabled}
+            onToggle={(v) => setReducedMotionEnabled(v)}
+            disabled={false}
+          />
+          <ToggleRow
+            label="Enlarged Accessible Text Scale"
+            value={largeTextEnabled}
+            onToggle={(v) => setLargeTextEnabled(v)}
+            disabled={false}
+          />
+
+          <View style={{ marginTop: spacing.sm, padding: spacing.sm, backgroundColor: colors.surfaceAlt, borderRadius: borderRadius.md }}>
+            <Text style={{ fontSize: 12, fontWeight: '700', color: colors.textPrimary, marginBottom: 4 }}>
+              Setting Storage Scope Guide
+            </Text>
+            <Text style={{ fontSize: 11, color: colors.textSecondary, lineHeight: 16 }}>
+              • Display & Accessibility: Saved locally on this phone only.{'\n'}
+              • Notification & Caregiver Rules: Synced to your Supabase cloud account.{'\n'}
+              • Stillness Thresholds & Keywords: Applied directly to WSG-01 over Bluetooth.
+            </Text>
+          </View>
         </Collapsible>
 
         {/* GROUP 4: Developer & About */}

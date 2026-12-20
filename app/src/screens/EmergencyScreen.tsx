@@ -37,9 +37,10 @@ import { EmergencyContactService } from '../services/EmergencyContactService';
 import { EmergencyMonitoringDetails } from '../types';
 import { FalseAlarmFeedbackModal } from '../components/FalseAlarmFeedbackModal';
 import { BluetoothService } from '../services/bluetoothService';
+import { isReduceMotionPreferred } from '../utils/accessibility';
 
 export const EmergencyScreen: React.FC = () => {
-  const { activeEmergency, setActiveEmergency, deviceConfig, user } = useAppStore();
+  const { activeEmergency, setActiveEmergency, deviceConfig, user, reducedMotionEnabled } = useAppStore();
   const { getPrimaryContact, contacts } = useContactStore();
   const { contacts: trustedContacts, settings: emergencySettings } = useEmergencyContactStore();
 
@@ -71,21 +72,29 @@ export const EmergencyScreen: React.FC = () => {
         }
       );
 
-      // 2. High-urgency pulsating animation
-      Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulseAnim, {
-            toValue: 1.03,
-            duration: 600,
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulseAnim, {
-            toValue: 1,
-            duration: 600,
-            useNativeDriver: true,
-          }),
-        ])
-      ).start();
+      // 2. High-urgency pulsating animation (skipped cleanly when Reduced Motion is active)
+      let pulseLoop: Animated.CompositeAnimation | null = null;
+      isReduceMotionPreferred(reducedMotionEnabled).then((skipAnim) => {
+        if (skipAnim) {
+          pulseAnim.setValue(1);
+          return;
+        }
+        pulseLoop = Animated.loop(
+          Animated.sequence([
+            Animated.timing(pulseAnim, {
+              toValue: 1.03,
+              duration: 600,
+              useNativeDriver: true,
+            }),
+            Animated.timing(pulseAnim, {
+              toValue: 1,
+              duration: 600,
+              useNativeDriver: true,
+            }),
+          ])
+        );
+        pulseLoop.start();
+      });
     } else {
       setCountdownSeconds(null);
       EscalationEngineService.stopEscalation();
@@ -370,20 +379,20 @@ export const EmergencyScreen: React.FC = () => {
             <View style={[styles.alertIconCircle, isTest && { backgroundColor: '#7C3AED' }]}>
               <AlertTriangle size={56} color="#FFFFFF" />
             </View>
-            <Text style={styles.heroTitle}>{isTest ? '🧪 SYSTEM TEST' : '🚨 EMERGENCY'}</Text>
+            <Text style={styles.heroTitle}>{isTest ? 'TEST EMERGENCY' : 'EMERGENCY ALERT'}</Text>
             <Text style={styles.heroSubtitle}>
               {isTrustedContactViewer
                 ? `ALERT FOR ${(activeEmergency.metadata?.ownerName || 'FAMILY MEMBER').toUpperCase()}`
                 : isTest
-                ? 'TEST ALARM ACTIVE — SAFE TO DISMISS'
+                ? 'TEST ALARM ACTIVE — CONTROLLED VERIFICATION'
                 : 'WASHROOM SAFETY ALERT'}
             </Text>
             <Text style={styles.heroDescription}>
               {isTrustedContactViewer
-                ? 'An emergency condition has been escalated to you as an authorized trusted contact.'
+                ? 'An emergency condition has been escalated to you as an authorized caregiver.'
                 : isTest
-                ? 'This is a scheduled self-test of the washroom safety guardian hardware and alerts.'
-                : 'A configured emergency condition has been detected by WSG-01.'}
+                ? 'Controlled test of the WSG-01 guardian alarm & notifications.'
+                : 'Mute silences only your phone; Acknowledge notifies caregivers; Resolve requires confirming physical safety.'}
             </Text>
           </View>
 

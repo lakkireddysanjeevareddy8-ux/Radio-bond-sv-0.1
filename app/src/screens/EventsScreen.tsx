@@ -1,25 +1,28 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
+  FlatList,
   TouchableOpacity,
   ActivityIndicator,
   RefreshControl,
   Platform,
 } from 'react-native';
 import {
-  colors,
   typography,
   spacing,
   borderRadius,
-  shadows,
   TOUCH_TARGET,
   toneColors,
+  colors,
 } from '../utils/theme';
+import { useWsgTheme } from '../utils/accessibility';
 import { Card, Pill, IconBadge } from '../components/ui';
 import { EmergencyContactService } from '../services/EmergencyContactService';
+import { PendingEmergencyQueueService } from '../services/PendingEmergencyQueueService';
+import { PendingAckQueueService } from '../services/PendingAckQueueService';
 import {
   AlertTriangle,
   User,
@@ -53,7 +56,12 @@ interface SafetyEvent {
   respondingActorName?: string | null;
   acknowledgements?: import('../types').EmergencyAcknowledgementEntry[];
   resolvedAt?: string;
+  detectedAtIso?: string;
+  offlineSyncState?: 'SYNCED' | 'PENDING_SYNC' | 'AUTH_EXPIRED';
 }
+
+type DateFilter = 'ALL' | 'TODAY' | 'LAST_7D';
+const PAGE_SIZE = 15;
 
 const MOCK_EVENTS: SafetyEvent[] = [
   {
@@ -151,67 +159,118 @@ const MOCK_EVENTS: SafetyEvent[] = [
 ];
 
 export const EventsScreen: React.FC = () => {
+  const palette = useWsgTheme();
   const [activeFilter, setActiveFilter] = useState<EventCategory>('ALL');
+  const [dateFilter, setDateFilter] = useState<DateFilter>('ALL');
+  const [selectedDeviceFilter, setSelectedDeviceFilter] = useState<string>('ALL');
   const [hideTests, setHideTests] = useState<boolean>(true);
+  const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [liveEvents, setLiveEvents] = useState<SafetyEvent[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const filters: EventCategory[] = ['ALL', 'EMERGENCY', 'WELLBEING', 'PRESENCE', 'MOVEMENT', 'DEVICE'];
 
   const fetchLiveHistory = async () => {
+    setLoadError(null);
     try {
-      const data = await EmergencyContactService.getEmergencyHistory();
-      if (data && data.length > 0) {
-        const mapped: SafetyEvent[] = data.map((ev) => {
-          const date = new Date(ev.detectedAt);
-          const timeStr = !isNaN(date.getTime())
-            ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            : 'Recent';
-          const dateStr = !isNaN(date.getTime())
-            ? date.toLocaleDateString([], { month: 'short', day: 'numeric' })
-            : undefined;
+      const [data, offlineEmgQueue, offlineAckQueue] = await Promise.all([
+        EmergencyContactService.getEmergencyHistory(),
+        PendingEmergencyQueueService.getQueue().catch(() => []),
+        PendingAckQueueService.getQueue().catch(() => []),
+      ]);
+      const offlineMap = new Map<string, 'PENDING_SYNC' | 'AUTH_EXPIRED'>();
+      for (const q of offlineEmgQueue) {
+        if (q.syncStatus === 'PENDING_SYNC' || q.syncStatus === 'AUTH_EXPIRED') {
+          offlineMap.set(q.eventId, q.syncStatus);
+        }
+      }
+      for (const a of offlineAckQueue) {
+        if (a.syncStatus === 'PENDING_SYNC' || a.syncStatus === 'AUTH_EXPIRED') {
+          offlineMap.set(a.eventId, a.syncStatus);
+        }
+      }
 
-          const formatIso = (iso?: string) => {
-            if (!iso) return undefined;
-            const d = new Date(iso);
-            return !isNaN(d.getTime()) ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : undefined;
-          };
+      const mapped: SafetyEvent[] = (data || []).map((ev) => {
+        const date = new Date(ev.detectedAt);
+        const timeStr = !isNaN(date.getTime())
+          ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          : 'Recent';
+        const dateStr = !isNaN(date.getTime())
+          ? date.toLocaleDateString([], { month: 'short', day: 'numeric' })
+          : undefined;
 
-          const triggerName = ev.trigger || ev.source || 'Emergency Trigger';
-          const title = triggerName === 'MANUAL_EMERGENCY'
+        const formatIso = (iso?: string) => {
+          if (!iso) return undefined;
+          const d = new Date(iso);
+          return !isNaN(d.getTime()) ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : undefined;
+        };
+
+        const triggerName = ev.trigger || ev.source || 'Emergency Trigger';
+        const title =
+          triggerName === 'MANUAL_EMERGENCY'
             ? 'Manual SOS Button'
             : triggerName.includes('INACTIVITY') || triggerName.includes('STILL') || triggerName === 'NO_RESPONSE'
             ? 'Stillness Inactivity Alert'
-            : (ev.eventType || 'Emergency Alert');
+            : ev.eventType || 'Emergency Alert';
 
-          return {
-            id: ev.id,
-            time: timeStr,
-            dateStr,
-            title,
-            detail: `Device: ${ev.deviceId} • Trigger: ${triggerName}`,
-            category: 'EMERGENCY' as EventCategory,
-            severity: (ev.severity === 'HIGH' || ev.severity === 'CRITICAL'
-              ? 'HIGH'
-              : ev.severity === 'MEDIUM'
-              ? 'MEDIUM'
-              : 'LOW') as any,
-            isLive: true,
-            isTest: ev.eventType?.toLowerCase().includes('test') || triggerName.toLowerCase().includes('test') || false,
-            deviceId: ev.deviceId,
-            trigger: triggerName,
-            status: ev.status,
-            acknowledgedAt: formatIso(ev.acknowledgedAt),
-            respondingActorName: ev.respondingActorName || null,
-            acknowledgements: Array.isArray(ev.acknowledgements) ? ev.acknowledgements : [],
-            resolvedAt: formatIso(ev.resolvedAt),
-          };
+        const extId = (ev as any).externalEventId;
+        const pendingStatus = offlineMap.get(ev.id) || (extId ? offlineMap.get(extId) : undefined);
+
+        return {
+          id: ev.id,
+          time: timeStr,
+          dateStr,
+          detectedAtIso: ev.detectedAt,
+          title,
+          detail: `Device: ${ev.deviceId} • Trigger: ${triggerName}`,
+          category: 'EMERGENCY' as EventCategory,
+          severity: (ev.severity === 'HIGH' || ev.severity === 'CRITICAL'
+            ? 'HIGH'
+            : ev.severity === 'MEDIUM'
+            ? 'MEDIUM'
+            : 'LOW') as any,
+          isLive: true,
+          isTest: ev.eventType?.toLowerCase().includes('test') || triggerName.toLowerCase().includes('test') || false,
+          deviceId: ev.deviceId,
+          trigger: triggerName,
+          status: ev.status,
+          acknowledgedAt: formatIso(ev.acknowledgedAt),
+          respondingActorName: ev.respondingActorName || null,
+          acknowledgements: Array.isArray(ev.acknowledgements) ? ev.acknowledgements : [],
+          resolvedAt: formatIso(ev.resolvedAt),
+          offlineSyncState: pendingStatus || 'SYNCED',
+        };
+      });
+
+      // Merge any unsynchronized local offline emergency records not yet returned from cloud
+      const existingIds = new Set(mapped.map((m) => m.id));
+      for (const q of offlineEmgQueue) {
+        if (q.syncStatus === 'SYNCED' || existingIds.has(q.eventId)) continue;
+        const d = new Date(q.detectedAtIso);
+        mapped.unshift({
+          id: q.eventId,
+          time: !isNaN(d.getTime()) ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Queued',
+          dateStr: !isNaN(d.getTime()) ? d.toLocaleDateString([], { month: 'short', day: 'numeric' }) : 'Offline',
+          detectedAtIso: q.detectedAtIso,
+          title: q.trigger || 'Offline Emergency Alert',
+          detail: `Device: ${q.deviceId} • Queued locally`,
+          category: 'EMERGENCY',
+          severity: 'HIGH',
+          isLive: false,
+          isTest: q.isTest,
+          deviceId: q.deviceId,
+          trigger: q.trigger,
+          status: 'active',
+          offlineSyncState: q.syncStatus === 'AUTH_EXPIRED' ? 'AUTH_EXPIRED' : 'PENDING_SYNC',
         });
-        setLiveEvents(mapped);
       }
-    } catch (err) {
+
+      setLiveEvents(mapped);
+    } catch (err: any) {
       console.warn('[EventsScreen] Failed to fetch live emergency history:', err);
+      setLoadError(err?.message || 'Unable to load emergency history right now.');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -228,14 +287,27 @@ export const EventsScreen: React.FC = () => {
     await fetchLiveHistory();
   };
 
-  const currentEvents = liveEvents;
+  const availableDevices = useMemo(
+    () => ['ALL', ...Array.from(new Set(liveEvents.map((e) => e.deviceId).filter((d): d is string => Boolean(d))))],
+    [liveEvents]
+  );
 
-  const categoryFiltered =
-    activeFilter === 'ALL'
-      ? currentEvents
-      : currentEvents.filter((e) => e.category === activeFilter);
+  const filtered = useMemo(() => {
+    const nowMs = Date.now();
+    return liveEvents.filter((e) => {
+      if (activeFilter !== 'ALL' && e.category !== activeFilter) return false;
+      if (hideTests && e.isTest) return false;
+      if (selectedDeviceFilter !== 'ALL' && e.deviceId !== selectedDeviceFilter) return false;
+      if (dateFilter !== 'ALL' && e.detectedAtIso) {
+        const ageMs = Math.max(0, nowMs - Date.parse(e.detectedAtIso));
+        if (dateFilter === 'TODAY' && ageMs > 24 * 60 * 60 * 1000) return false;
+        if (dateFilter === 'LAST_7D' && ageMs > 7 * 24 * 60 * 60 * 1000) return false;
+      }
+      return true;
+    });
+  }, [liveEvents, activeFilter, hideTests, selectedDeviceFilter, dateFilter]);
 
-  const filtered = hideTests ? categoryFiltered.filter((e) => !e.isTest) : categoryFiltered;
+  const paginatedEvents = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit]);
 
   const getCategoryIcon = (category: EventCategory) => {
     switch (category) {
@@ -267,9 +339,9 @@ export const EventsScreen: React.FC = () => {
   };
 
   return (
-    <View style={styles.container}>
-      {/* Filter Chips Bar */}
-      <View style={styles.filterBarWrapper}>
+    <View style={[styles.container, { backgroundColor: palette.background }]}>
+      {/* Filter Chips Bar: Event Type, Date Window, Device Filter & Test Toggle */}
+      <View style={[styles.filterBarWrapper, { backgroundColor: palette.surface, borderBottomColor: palette.border }]}>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -281,15 +353,50 @@ export const EventsScreen: React.FC = () => {
             return (
               <TouchableOpacity
                 key={f}
-                style={[styles.filterChip, isSelected && styles.filterChipActive]}
+                style={[styles.filterChip, isSelected && { backgroundColor: palette.primary, borderColor: palette.primary }]}
                 onPress={() => setActiveFilter(f)}
                 accessibilityRole="button"
-                accessibilityLabel={`Filter by ${f}`}
+                accessibilityLabel={`Filter events by category ${f}`}
               >
                 <Text style={[styles.filterText, isSelected && styles.filterTextActive]}>{f}</Text>
               </TouchableOpacity>
             );
           })}
+
+          {(['ALL', 'TODAY', 'LAST_7D'] as DateFilter[]).map((df) => {
+            const isSel = dateFilter === df;
+            return (
+              <TouchableOpacity
+                key={df}
+                style={[styles.filterChip, isSel && { backgroundColor: palette.navyElevated, borderColor: palette.navyElevated }]}
+                onPress={() => setDateFilter(df)}
+                accessibilityRole="button"
+                accessibilityLabel={`Filter events by date range ${df}`}
+              >
+                <Text style={[styles.filterText, isSel && styles.filterTextActive]}>
+                  {df === 'ALL' ? 'All Dates' : df === 'TODAY' ? '24h' : '7 Days'}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+
+          {availableDevices.length > 2 &&
+            availableDevices.map((dev) => {
+              const isSel = selectedDeviceFilter === dev;
+              return (
+                <TouchableOpacity
+                  key={dev}
+                  style={[styles.filterChip, isSel && { backgroundColor: palette.info, borderColor: palette.info }]}
+                  onPress={() => setSelectedDeviceFilter(dev)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Filter events for device ${dev}`}
+                >
+                  <Text style={[styles.filterText, isSel && styles.filterTextActive]}>
+                    {dev === 'ALL' ? 'All Devices' : dev}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
 
           <TouchableOpacity
             style={[styles.filterChip, hideTests ? styles.testToggleActive : styles.testToggleInactive]}
@@ -299,7 +406,7 @@ export const EventsScreen: React.FC = () => {
           >
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
               {hideTests ? (
-                <Shield size={13} color={colors.primaryDark} />
+                <Shield size={13} color={palette.primaryDark} />
               ) : (
                 <FlaskConical size={13} color="#7C3AED" />
               )}
@@ -316,87 +423,99 @@ export const EventsScreen: React.FC = () => {
         </ScrollView>
       </View>
 
-      {/* Events List */}
-      <ScrollView
-        style={styles.list}
-        contentContainerStyle={styles.listContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={isRefreshing}
-            onRefresh={handleRefresh}
-            tintColor={colors.primary}
-            colors={[colors.primary]}
-          />
-        }
-      >
-        {isLoading ? (
-          <View style={styles.loadingContainer}>
-            <ActivityIndicator size="large" color={colors.primary} />
-            <Text style={styles.loadingText}>Loading history records...</Text>
-          </View>
-        ) : filtered.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <Clock size={36} color={colors.textMuted} />
-            <Text style={styles.emptyTitle}>No emergency events recorded</Text>
-            <Text style={styles.emptySubtitle}>All safety, radar stillness and hardware checks report normal monitoring.</Text>
-          </View>
-        ) : (
-          filtered.map((event) => {
+      {loadError ? (
+        <View style={[styles.sampleBanner, { backgroundColor: palette.warningSoft, borderBottomColor: palette.warning }]}>
+          <Text style={[styles.sampleBannerText, { color: palette.warningText, flex: 1 }]}>
+            {loadError}
+          </Text>
+          <TouchableOpacity onPress={handleRefresh} accessibilityRole="button" accessibilityLabel="Retry loading events">
+            <Text style={{ color: palette.primary, fontWeight: '700', fontSize: 13 }}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
+      {isLoading ? (
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color={palette.primary} />
+          <Text style={styles.loadingText}>Loading history records...</Text>
+        </View>
+      ) : (
+        <FlatList
+          data={paginatedEvents}
+          keyExtractor={(item) => item.id}
+          initialNumToRender={10}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews={Platform.OS === 'android'}
+          contentContainerStyle={styles.listContent}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={handleRefresh}
+              tintColor={palette.primary}
+              colors={[palette.primary]}
+            />
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyContainer}>
+              <Clock size={36} color={palette.textMuted} />
+              <Text style={styles.emptyTitle}>No emergency events recorded</Text>
+              <Text style={styles.emptySubtitle}>
+                All safety, radar stillness and hardware checks report normal monitoring.
+              </Text>
+            </View>
+          }
+          ListFooterComponent={
+            filtered.length > visibleLimit ? (
+              <TouchableOpacity
+                style={[styles.filterChip, { alignSelf: 'center', marginTop: spacing.md, paddingHorizontal: spacing.xl }]}
+                onPress={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+                accessibilityRole="button"
+                accessibilityLabel="Load older emergency events"
+              >
+                <Text style={styles.filterText}>
+                  Load more ({filtered.length - visibleLimit} remaining)
+                </Text>
+              </TouchableOpacity>
+            ) : null
+          }
+          renderItem={({ item: event }) => {
             const Icon = getCategoryIcon(event.category);
             const isTestEvent = Boolean(event.isTest);
             const tone = isTestEvent ? 'info' : getSeverityTone(event.severity);
-            const toneSet = toneColors(tone);
+            const toneSet = toneColors(tone, palette.mode);
 
             return (
               <Card key={event.id} style={styles.eventCard}>
                 <View style={styles.eventRow}>
-                  {/* Category / Status Icon Badge */}
                   <IconBadge
                     icon={<Icon size={18} color={toneSet.icon} />}
                     tone={tone}
                     size={40}
                     style={{ marginRight: spacing.md }}
                   />
-
-                  {/* Main Event Info */}
                   <View style={styles.eventInfo}>
                     <View style={styles.eventTitleRow}>
                       <Text style={styles.eventTitle}>{event.title}</Text>
                       {isTestEvent ? (
-                        <Pill
-                          size="sm"
-                          tone="info"
-                          icon={<FlaskConical size={10} color={colors.infoText} />}
-                          label="Test"
-                        />
-                      ) : event.feedbackStatus === 'CONFIRMED_REAL' ? (
-                        <Pill
-                          size="sm"
-                          tone="emergency"
-                          icon={<CheckCircle2 size={10} color={colors.emergencyText} />}
-                          label="Real Incident"
-                        />
-                      ) : event.feedbackStatus === 'FALSE_ALARM' ? (
+                        <Pill size="sm" tone="info" icon={<FlaskConical size={10} color={palette.infoText} />} label="Test" />
+                      ) : null}
+                      {event.offlineSyncState && event.offlineSyncState !== 'SYNCED' ? (
                         <Pill
                           size="sm"
                           tone="warning"
-                          icon={<AlertTriangle size={10} color={colors.warningText} />}
-                          label="False Alarm"
+                          label={event.offlineSyncState === 'AUTH_EXPIRED' ? 'Sign-In Required' : 'Pending Sync'}
                         />
                       ) : null}
                     </View>
                     <Text style={styles.eventDetail}>{event.detail}</Text>
                   </View>
-
-                  {/* Timestamp and Severity indicator */}
                   <View style={styles.eventMeta}>
                     <Text style={styles.eventTime}>{event.time}</Text>
                     <View style={[styles.severityDot, { backgroundColor: toneSet.solid }]} />
                   </View>
                 </View>
 
-                {/* Emergency Audit Details: Event ID, Time, Device, Trigger, Acknowledgment, Resolution */}
                 {event.category === 'EMERGENCY' && (
                   <View style={styles.emergencyAuditBox}>
                     <View style={styles.auditRow}>
@@ -410,10 +529,6 @@ export const EventsScreen: React.FC = () => {
                       <Text style={styles.auditValue}>{event.deviceId || 'WSG-000001'}</Text>
                     </View>
                     <View style={styles.auditRow}>
-                      <Text style={styles.auditLabel}>Trigger:</Text>
-                      <Text style={styles.auditValue}>{event.trigger || 'Manual / Sensor'}</Text>
-                    </View>
-                    <View style={styles.auditRow}>
                       <Text style={styles.auditLabel}>Acknowledgment:</Text>
                       <Text style={[styles.auditValue, (event.respondingActorName || event.acknowledgedAt) ? styles.auditSuccess : styles.auditPending]}>
                         {event.respondingActorName
@@ -423,15 +538,6 @@ export const EventsScreen: React.FC = () => {
                           : 'Unacknowledged'}
                       </Text>
                     </View>
-                    {Array.isArray(event.acknowledgements) && event.acknowledgements.length > 0 && (
-                      <View style={{ marginTop: 4, paddingLeft: 8, borderLeftWidth: 2, borderLeftColor: '#CBD5E1', gap: 2 }}>
-                        {event.acknowledgements.map((ack: any) => (
-                          <Text key={ack.id} style={{ fontSize: 11, color: colors.textSecondary }}>
-                            • {ack.actorName || ack.actorEmail || ack.actorRole}: {ack.action} ({new Date(ack.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})
-                          </Text>
-                        ))}
-                      </View>
-                    )}
                     <View style={styles.auditRow}>
                       <Text style={styles.auditLabel}>Resolution:</Text>
                       <Text style={[styles.auditValue, event.resolvedAt ? styles.auditResolved : (event.status === 'cancelled' ? styles.auditCancelled : styles.auditActive)]}>
@@ -448,9 +554,9 @@ export const EventsScreen: React.FC = () => {
                 )}
               </Card>
             );
-          })
-        )}
-      </ScrollView>
+          }}
+        />
+      )}
     </View>
   );
 };

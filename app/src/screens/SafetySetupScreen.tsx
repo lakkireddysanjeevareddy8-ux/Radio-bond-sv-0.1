@@ -47,7 +47,19 @@ export const SafetySetupScreen: React.FC<SafetySetupScreenProps> = ({
   isSettingsModal = false,
 }) => {
   const insets = useSafeAreaInsets();
-  const { setHasCompletedSafetyOnboarding } = useAppStore();
+  const { setHasCompletedSafetyOnboarding, onboardingChecklist, setOnboardingStepCompleted, user } = useAppStore();
+
+  const guidedSequence = [
+    { key: 'account', label: '1. Account Sign-In', done: Boolean(user?.id) || Boolean(onboardingChecklist.account) },
+    { key: 'intro', label: '2. WSG-01 Overview', done: Boolean(onboardingChecklist.intro) || true },
+    { key: 'ble_perm', label: '3. Bluetooth Permission', done: false },
+    { key: 'notif_perm', label: '4. Notification Permission', done: false },
+    { key: 'bg_setup', label: '5. Background Monitoring & Battery', done: false },
+    { key: 'pairing', label: '6. Device Pairing (BLE)', done: Boolean(onboardingChecklist.pairing) },
+    { key: 'wifi', label: '7. Wi-Fi Cloud Provisioning', done: Boolean(onboardingChecklist.wifi) },
+    { key: 'family', label: '8. Family Caregiver Invites', done: Boolean(onboardingChecklist.family) },
+    { key: 'readiness', label: '9. Monitoring Readiness & Test Alert', done: false },
+  ];
 
   const [loading, setLoading] = useState<boolean>(true);
   const [report, setReport] = useState<SafetyPermissionsReport>({
@@ -198,6 +210,45 @@ export const SafetySetupScreen: React.FC<SafetySetupScreenProps> = ({
             Allow the required permissions so WSG-01 can connect to your safety gadget and deliver
             emergency alerts.
           </Text>
+        </View>
+
+        {/* Resumable 9-Step Guided Setup Tracker */}
+        <View style={[styles.card, { marginBottom: spacing.md }]}>
+          <Text style={styles.cardTitle}>Guided WSG-01 Setup Checklist (Resumable)</Text>
+          <Text style={[styles.cardDesc, { marginBottom: 8 }]}>
+            Setup cannot report complete protection until Bluetooth, Notifications, Pairing & Wi-Fi are verified.
+          </Text>
+          {guidedSequence.map((s) => {
+            const done =
+              s.key === 'ble_perm'
+                ? report.bluetooth === 'granted'
+                : s.key === 'notif_perm'
+                ? report.notifications === 'granted'
+                : s.key === 'bg_setup'
+                ? report.backgroundAlerts === 'granted'
+                : s.key === 'readiness'
+                ? report.allEssentialGranted && Boolean(onboardingChecklist.readiness)
+                : s.done;
+            return (
+              <TouchableOpacity
+                key={s.key}
+                style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6, gap: 8 }}
+                onPress={() => setOnboardingStepCompleted(s.key, !onboardingChecklist[s.key])}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: done }}
+                accessibilityLabel={s.label}
+              >
+                {done ? (
+                  <CheckCircle2 size={16} color="#0D9488" />
+                ) : (
+                  <AlertTriangle size={16} color="#D97706" />
+                )}
+                <Text style={{ fontSize: 13, fontWeight: done ? '700' : '500', color: '#0F172A' }}>
+                  {s.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
         {loading ? (

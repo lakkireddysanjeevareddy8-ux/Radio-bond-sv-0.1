@@ -56,6 +56,25 @@ export const DemoScreen: React.FC = () => {
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <View
+        style={{
+          backgroundColor: '#FFFBEB',
+          borderColor: '#F59E0B',
+          borderWidth: 1,
+          borderRadius: borderRadius.md,
+          padding: spacing.sm + 2,
+          marginBottom: spacing.md,
+        }}
+        accessibilityRole="alert"
+      >
+        <Text style={{ fontSize: 12, fontWeight: '800', color: '#92400E', marginBottom: 2 }}>
+          ISOLATED DEMONSTRATION MODE (NIDHI-PRAYAS SAMPLE TELEMETRY)
+        </Text>
+        <Text style={{ fontSize: 11, color: '#78350F', lineHeight: 16 }}>
+          Simulated radar & fall scenarios remain strictly isolated from physical ESP32 hardware health and never broadcast real caregiver emergencies.
+        </Text>
+      </View>
+
       <Text style={styles.title}>Device Simulator</Text>
       <Text style={styles.subtitle}>
         Simulate real mmWave radar, motion, and stillness scenarios to test dashboard safety responses.

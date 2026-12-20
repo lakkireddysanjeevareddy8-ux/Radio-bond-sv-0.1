@@ -68,10 +68,12 @@ import {
 } from '../services/MonitoringReadinessService';
 import { PendingEmergencyQueueService } from '../services/PendingEmergencyQueueService';
 import { PendingAckQueueService } from '../services/PendingAckQueueService';
+import { useWsgTheme } from '../utils/accessibility';
 
 export const DashboardScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
+  const palette = useWsgTheme();
 
   const {
     deviceConfig,
@@ -380,9 +382,9 @@ export const DashboardScreen: React.FC = () => {
     connectedDevice?.id || activeDevice?.deviceId || deviceConfig?.deviceId || 'WSG-000001';
 
   return (
-    <View style={[styles.screen, { paddingTop: Math.max(insets.top, 12) }]}>
+    <View style={[styles.screen, { paddingTop: Math.max(insets.top, 12), backgroundColor: palette.background }]}>
       {/* Custom Safe-Area Header */}
-      <View style={styles.customHeader}>
+      <View style={[styles.customHeader, { backgroundColor: palette.surface, borderBottomColor: palette.border }]}>
         {/* Device Switcher Header Row */}
         <View style={styles.headerTopRow}>
           <TouchableOpacity
@@ -395,13 +397,13 @@ export const DashboardScreen: React.FC = () => {
           >
             <View style={styles.devicePickerLeft}>
               <View style={styles.deviceNameRow}>
-                <Text style={styles.deviceNameText} numberOfLines={1}>
+                <Text style={[styles.deviceNameText, { color: palette.textPrimary }]} numberOfLines={1}>
                   {currentDisplayName}
                 </Text>
-                <ChevronDown size={18} color={colors.textSecondary} style={{ marginLeft: 4 }} />
+                <ChevronDown size={18} color={palette.textSecondary} style={{ marginLeft: 4 }} />
               </View>
               <View style={styles.deviceSubRow}>
-                <Text style={styles.roomBadgeText}>{currentRoom}</Text>
+                <Text style={[styles.roomBadgeText, { color: palette.textSecondary }]}>{currentRoom}</Text>
                 {isSharedViewer && (
                   <View style={styles.sharedRoleBadge}>
                     <Users size={11} color="#1D4ED8" />

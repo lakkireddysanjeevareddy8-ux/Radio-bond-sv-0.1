@@ -76,6 +76,16 @@ interface AppState {
   isSimulatorMode: boolean;
   setIsSimulatorMode: (isSimulator: boolean) => void;
 
+  // Phase 9 Display, Accessibility & Guided Onboarding Progress (Local App Only)
+  themePreference: 'light' | 'dark' | 'system';
+  setThemePreference: (pref: 'light' | 'dark' | 'system') => void;
+  reducedMotionEnabled: boolean;
+  setReducedMotionEnabled: (enabled: boolean) => void;
+  largeTextEnabled: boolean;
+  setLargeTextEnabled: (enabled: boolean) => void;
+  onboardingChecklist: Record<string, boolean>;
+  setOnboardingStepCompleted: (stepKey: string, completed: boolean) => void;
+
   // Auth
   user: User | null;
   session: Session | null;
@@ -348,6 +358,29 @@ export const useAppStore = create<AppState>((set, get) => ({
   setIsSimulatorMode: (isSimulatorMode) => {
     const mode = isSimulatorMode ? 'DEMO_SIMULATOR' : 'REAL_HARDWARE';
     get().setHardwareMode(mode);
+  },
+
+  // Phase 9 Display, Accessibility & Guided Onboarding Progress
+  themePreference: 'light',
+  setThemePreference: (themePreference) => {
+    set({ themePreference });
+    storage.setItem('wsg_theme_preference_v1', themePreference).catch(() => {});
+  },
+  reducedMotionEnabled: false,
+  setReducedMotionEnabled: (reducedMotionEnabled) => {
+    set({ reducedMotionEnabled });
+    storage.setJSON('wsg_reduced_motion_v1', reducedMotionEnabled).catch(() => {});
+  },
+  largeTextEnabled: false,
+  setLargeTextEnabled: (largeTextEnabled) => {
+    set({ largeTextEnabled });
+    storage.setJSON('wsg_large_text_v1', largeTextEnabled).catch(() => {});
+  },
+  onboardingChecklist: {},
+  setOnboardingStepCompleted: (stepKey, completed) => {
+    const next = { ...get().onboardingChecklist, [stepKey]: completed };
+    set({ onboardingChecklist: next });
+    storage.setJSON('wsg_onboarding_checklist_v1', next).catch(() => {});
   },
 
   // Auth

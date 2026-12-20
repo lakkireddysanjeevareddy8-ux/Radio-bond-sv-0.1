@@ -1,7 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import {
-  colors,
   typography,
   spacing,
   borderRadius,
@@ -9,12 +8,14 @@ import {
   toneColors,
   Tone,
 } from '../utils/theme';
+import { useWsgTheme } from '../utils/accessibility';
 import {
   ShieldCheck,
   User,
   ShieldAlert,
   AlertTriangle,
   WifiOff,
+  HelpCircle,
 } from 'lucide-react-native';
 
 export type SafetyStatusType =
@@ -37,90 +38,102 @@ interface Props {
 }
 
 export const SafetyStatusCard: React.FC<Props> = ({ status, customExplanation }) => {
-  let title = 'All clear';
-  let subtitle = 'Washroom is empty. System is actively monitoring.';
+  const palette = useWsgTheme();
+  let title = 'Monitoring Active — Area Clear';
+  let subtitle = 'Washroom unoccupied. Sensors standing by (monitors activity, not medical vitals).';
+  let readinessTag = 'MONITORING READY';
   let tone: Tone = 'safe';
   let isSolidEmergency = false;
   let IconComponent = ShieldCheck;
 
   switch (status) {
     case 'LIMITED_PROTECTION':
-      title = 'Limited Protection';
-      subtitle = customExplanation || 'Radar is active but microphone is degraded. Fall detection is operational; voice call-out is disabled.';
+      title = 'Limited Monitoring';
+      subtitle = customExplanation || 'Radar monitoring is active, while secondary sensors or remote notifications are degraded.';
+      readinessTag = 'LIMITED';
       tone = 'warning';
       IconComponent = AlertTriangle;
       break;
     case 'SENSOR_FAULT':
       title = 'Sensor Fault Detected';
-      subtitle = customExplanation || 'Radar sensor is reporting hardware fault. Safety monitoring cannot verify occupant presence.';
+      subtitle = customExplanation || 'Radar sensor is reporting hardware fault. Presence monitoring is impaired.';
+      readinessTag = 'FAULT';
       tone = 'warning';
       IconComponent = AlertTriangle;
       break;
     case 'DATA_STALE':
-      title = 'Monitoring Data Stale';
-      subtitle = customExplanation || 'Sensor telemetry has not updated recently. Verification required before declaring all clear.';
+      title = 'Monitoring Telemetry Stale';
+      subtitle = customExplanation || 'Sensor telemetry has not updated recently; showing cached state.';
+      readinessTag = 'UNKNOWN / STALE';
       tone = 'warning';
-      IconComponent = AlertTriangle;
+      IconComponent = HelpCircle;
       break;
     case 'MONITORING':
-      title = 'Someone is inside';
-      subtitle = 'Movement detected. Monitoring calmly.';
+      title = 'Occupant Detected';
+      subtitle = 'Active washroom occupancy observed by radar. Monitoring normally.';
+      readinessTag = 'ACTIVE OCCUPANCY';
       tone = 'info';
       IconComponent = User;
       break;
     case 'CHECKING':
     case 'INACTIVE_DETECTED':
-      title = 'Checking if they are OK';
-      subtitle = 'Stillness detected. Gentle voice check-in initiated.';
+      title = 'Inactivity Check Active';
+      subtitle = 'Extended stillness detected. Gentle voice check-in initiated.';
+      readinessTag = 'ATTENTION';
       tone = 'warning';
       IconComponent = AlertTriangle;
       break;
     case 'NO_RESPONSE':
-      title = 'No response yet';
-      subtitle = 'Second voice prompt sounding. Awaiting movement or reply.';
+      title = 'No Response to Check-In';
+      subtitle = 'Follow-up prompt sounding. Awaiting movement or response.';
+      readinessTag = 'WARNING';
       tone = 'warning';
       IconComponent = ShieldAlert;
       break;
     case 'ALARM':
     case 'EMERGENCY':
-      title = 'Emergency';
-      subtitle = 'Urgent alarm active. Emergency contacts are being notified.';
+      title = 'EMERGENCY ACTIVE';
+      subtitle = 'Urgent safety alarm active. Escalation and notifications are underway.';
+      readinessTag = 'CRITICAL EMERGENCY';
       tone = 'emergency';
       isSolidEmergency = true;
       IconComponent = ShieldAlert;
       break;
     case 'NOT_RESPONDING':
-      title = 'Device not responding';
-      subtitle = 'Missed 3 heartbeats over Wi-Fi. Check power and router connection.';
+      title = 'Gadget Not Responding';
+      subtitle = 'Missed remote heartbeats. Local hardware alarm still operates on-site.';
+      readinessTag = 'OFFLINE';
       tone = 'offline';
       IconComponent = WifiOff;
       break;
     case 'OFFLINE':
-      title = 'Device offline / not heard from';
-      subtitle = 'The device still sounds its own alarm locally in the washroom.';
+      title = 'Monitoring Link Offline';
+      subtitle = 'Local on-device siren continues autonomously if WSG-01 is powered.';
+      readinessTag = 'OFFLINE';
       tone = 'offline';
       IconComponent = WifiOff;
       break;
     case 'SAFE':
     default:
-      title = 'All clear';
-      subtitle = 'Washroom is empty. System is actively monitoring.';
+      title = 'Monitoring Active — Area Clear';
+      subtitle = 'Washroom unoccupied. Sensors standing by (monitors activity, not medical vitals).';
+      readinessTag = 'OPERATIONAL';
       tone = 'safe';
       IconComponent = ShieldCheck;
       break;
   }
 
-  const toneStyle = toneColors(tone);
+  const toneStyle = toneColors(tone, palette.mode);
 
   return (
     <View
       accessibilityRole="summary"
       accessibilityLiveRegion={isSolidEmergency ? 'assertive' : 'polite'}
-      accessibilityLabel={`Safety status: ${title}. ${subtitle}`}
+      accessibilityLabel={`Monitoring state ${readinessTag}: ${title}. ${subtitle}`}
       style={[
         styles.heroCard,
         isSolidEmergency
-          ? styles.emergencyHero
+          ? [styles.emergencyHero, { backgroundColor: palette.emergency }]
           : {
               backgroundColor: toneStyle.bg,
               borderColor: toneStyle.border,
@@ -133,7 +146,7 @@ export const SafetyStatusCard: React.FC<Props> = ({ status, customExplanation })
           isSolidEmergency
             ? styles.emergencyIconCircle
             : {
-                backgroundColor: colors.surface,
+                backgroundColor: palette.surface,
                 borderColor: toneStyle.border,
               },
         ]}
@@ -148,6 +161,14 @@ export const SafetyStatusCard: React.FC<Props> = ({ status, customExplanation })
       <View style={styles.textContainer}>
         <Text
           style={[
+            styles.readinessChip,
+            { color: isSolidEmergency ? '#FEE2E2' : toneStyle.icon },
+          ]}
+        >
+          {readinessTag}
+        </Text>
+        <Text
+          style={[
             styles.titleText,
             isSolidEmergency ? styles.emergencyTitle : { color: toneStyle.text },
           ]}
@@ -159,7 +180,7 @@ export const SafetyStatusCard: React.FC<Props> = ({ status, customExplanation })
             styles.subtitleText,
             isSolidEmergency
               ? styles.emergencySubtitle
-              : { color: toneStyle.text, opacity: 0.85 },
+              : { color: toneStyle.text, opacity: 0.9 },
           ]}
         >
           {subtitle}
@@ -180,9 +201,14 @@ const styles = StyleSheet.create({
     ...shadows.sm,
   },
   emergencyHero: {
-    backgroundColor: colors.emergency,
-    borderColor: '#DC2626',
+    borderColor: '#991B1B',
     ...shadows.md,
+  },
+  readinessChip: {
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+    marginBottom: 2,
   },
   iconCircle: {
     width: 60,
