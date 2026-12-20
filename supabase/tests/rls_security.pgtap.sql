@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(84);
+SELECT plan(88);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -762,6 +762,50 @@ SET LOCAL ROLE anon;
 SELECT throws_ok(
   $$ SELECT public.sync_offline_emergency_event('WSG-PGTAP-2C', 'EVT-P7-ANON-1', 'BUTTON') $$,
   '42501', NULL, 'Anonymous role cannot invoke sync_offline_emergency_event'
+);
+
+RESET ROLE;
+
+-- 14. Phase 8 Device Health History & Caregiver Isolation Assertions (Assertions 85-88)
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
+
+SELECT throws_ok(
+  $$ SELECT public.record_device_health_history('WSG-PGTAP-2C', 'fault_opened', 'CRITICAL_FAULT', 'critical', 'mobile_app', 'Spoofed caregiver fault', 'RADAR_COMM_FAILURE') $$,
+  '42501', NULL, 'Caregiver cannot record owner device health transitions'
+);
+
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-4111-8111-111111111111', true);
+SELECT set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","email":"ownera@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (public.record_device_health_history('WSG-PGTAP-2C', 'fault_opened', 'CRITICAL_FAULT', 'critical', 'ble_diagnostic', 'Radar UART framing fault', 'RADAR_COMM_FAILURE', 'OPERATIONAL', '{"token":"secret123","free_heap":120000}'::jsonb) ->> 'throttled') || ':' ||
+  (public.record_device_health_history('WSG-PGTAP-2C', 'fault_recovered', 'OPERATIONAL', 'info', 'ble_diagnostic', 'Radar recovered', 'RADAR_COMM_FAILURE', 'CRITICAL_FAULT', '{}'::jsonb) ->> 'success'),
+  'false:true',
+  'Owner records device health fault and recovery cleanly'
+);
+
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (public.get_device_health_history('WSG-PGTAP-2C', 10) ->> 'can_record') || ':' ||
+  ((public.get_device_health_history('WSG-PGTAP-2C', 10) -> 'entries' -> 0 -> 'metrics_snapshot') ? 'token')::text,
+  'false:false',
+  'Active caregiver reads sanitized health history with can_record=false and secret fields stripped'
+);
+
+RESET ROLE;
+UPDATE public.device_caregivers SET status = 'revoked', revoked_at = now() WHERE device_id = 'WSG-PGTAP-2C' AND caregiver_user_id = '66666666-6666-4666-8666-666666666666';
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
+
+SELECT throws_ok(
+  $$ SELECT public.get_device_health_history('WSG-PGTAP-2C', 10) $$,
+  '42501', NULL, 'Revoked caregiver immediately loses device health history access'
 );
 
 RESET ROLE;

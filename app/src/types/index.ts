@@ -355,15 +355,17 @@ export interface DeviceHealth {
   logicalDeviceId?: string;
   macAddress?: string;
   batteryPct?: number | null;
+  batteryVoltageMv?: number | null;
   rssi?: number;
-  powerSource?: PowerSourceType;
-  isCharging?: boolean;
+  powerSource?: PowerSourceType | 'UNKNOWN';
+  isCharging?: boolean | null;
+  temperatureC?: number | null;
   radarStatus?: 'OK' | 'DEGRADED' | 'FAULT';
-  micLevel?: number;
+  micLevel?: number | null;
   micStatus?: 'OK' | 'FAULT';
   voiceInferenceStatus?: 'DISABLED' | 'ACTIVE' | 'NOT_SUPPORTED';
-  speakerStatus?: 'OK' | 'FAULT';
-  buzzerStatus?: 'OK' | 'FAULT';
+  speakerStatus?: 'OK' | 'FAULT' | 'UNSUPPORTED';
+  buzzerStatus?: 'OK' | 'FAULT' | 'UNSUPPORTED';
   sensorsOk?: boolean;
   wifiStatus?: 'CONNECTED' | 'CONNECTING' | 'OFFLINE';
   ssid?: string;
@@ -375,6 +377,10 @@ export interface DeviceHealth {
   updatedAt?: string;
   uptime?: number;
   freeHeap?: number;
+  minFreeHeap?: number;
+  resetReason?: string | null;
+  protocolVersion?: number | null;
+  emergencyQueueDepth?: number | null;
   fw?: string;
   rawPayload?: any;
 }

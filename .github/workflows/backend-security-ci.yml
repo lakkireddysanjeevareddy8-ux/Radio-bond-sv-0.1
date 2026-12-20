@@ -62,13 +62,13 @@ jobs:
           version: v2.20.12
       - name: Start isolated local Supabase stack
         run: supabase start
-      - name: Execute Migrations 01-20, Rollback Parity & pgTAP Security Suite
+      - name: Execute Migrations 01-21, Rollback Parity & pgTAP Security Suite
         run: |
           mkdir -p ci-logs
           set -eEuo pipefail
           trap 'ERR_TAIL=$(tail -n 30 ci-logs/migrations-pgtap.log 2>/dev/null | tr "\n" " "); echo "::error title=Step 7 SQL/pgTAP Failure::$ERR_TAIL"' ERR
           {
-            echo "=== Applying bootstrap + migrations 01-20 ==="
+            echo "=== Applying bootstrap + migrations 01-21 ==="
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f supabase/migrations/20260101000000_base_schema_bootstrap.sql
             for f in docs/migrations/[012][0-9]_*.sql; do
               case "$f" in
@@ -79,7 +79,8 @@ jobs:
             done
             echo "=== Executing pgTAP Suite ==="
             supabase test db
-            echo "=== Verifying Phase 7, 6C, 5, 4, 3B, 3A.1 & 3A Rollback Parity ==="
+            echo "=== Verifying Phase 8, 7, 6C, 5, 4, 3B, 3A.1 & 3A Rollback Parity ==="
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/21_phase8_device_health_history_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/20_phase7_offline_reliability_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/19_phase6c_escalation_cron_and_readiness_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/18_phase5_connectivity_and_guard_hardening_rollback.sql
@@ -94,6 +95,7 @@ jobs:
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/18_phase5_connectivity_and_guard_hardening.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/19_phase6c_escalation_cron_and_readiness.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/20_phase7_offline_reliability.sql
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/21_phase8_device_health_history.sql
           } 2>&1 | tee ci-logs/migrations-pgtap.log
       - name: Serve Edge Functions locally & run authenticated API integration tests
         env:

@@ -180,7 +180,7 @@ export const DeviceDiagnosticsSection: React.FC<{
   };
 
   const radarStatus = health?.radarStatus || (radarActive ? 'OK' : 'Unknown');
-  const micStatus = health?.micStatus || (health?.micLevel !== undefined ? `${health.micLevel.toFixed(0)} dB` : 'FAULT');
+  const micStatus = health?.micStatus || (typeof health?.micLevel === 'number' ? `${health.micLevel.toFixed(0)} dB` : 'FAULT');
   const speakerStatus = health?.speakerStatus || 'OK';
   const buzzerStatus = health?.buzzerStatus || 'OK';
   const heartbeatStatus = health?.lastSeenAt ? 'OK' : 'Unknown';

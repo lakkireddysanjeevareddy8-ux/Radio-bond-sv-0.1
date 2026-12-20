@@ -9,6 +9,7 @@ import {
   Alert,
   Platform,
   RefreshControl,
+  Share,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -38,6 +39,15 @@ import { ConnectionManager } from '../services/ConnectionManager';
 import { BluetoothService } from '../services/bluetoothService';
 import { DeviceProvisioningService } from '../services/deviceProvisioningService';
 import { SecureTokenStorage } from '../utils/secureTokenStorage';
+import {
+  DeviceHealthService,
+  DiagnosticTestKey,
+  DiagnosticTestResult,
+  HealthHistoryEntry,
+} from '../services/DeviceHealthService';
+import { PendingEmergencyQueueService } from '../services/PendingEmergencyQueueService';
+import { EmergencyPushService } from '../services/EmergencyPushService';
+import { APP_VERSION_STRING } from '../utils/version';
 
 export const HardwareDiagnosticsScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -50,8 +60,32 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
   const telemetry = useAppStore((s) => s.telemetry);
   const diagSnapshot = ConnectionManager.getDiagnostics();
   const wifiStatus = useAppStore((s) => s.wifiStatus);
+  const cloudStatus = useAppStore((s) => s.cloudStatus);
+  const esp32CloudStatus = useAppStore((s) => s.esp32CloudStatus);
+  const activeEmergency = useAppStore((s) => s.activeEmergency);
+  const user = useAppStore((s) => s.user);
+  const isEmergencyActive = Boolean(activeEmergency && activeEmergency.status === 'ACTIVE');
 
   const isBleConnected = connectionStatus === 'connected' || connectionManagerState === 'CONNECTED';
+
+  const [pendingQueueCounts, setPendingQueueCounts] = useState({ pending: 0, failed: 0 });
+  const [diagTests, setDiagTests] = useState<DiagnosticTestResult[]>([
+    { key: 'esp32_comm', label: 'ESP32 Communication (PING/PONG)', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'radar_comm', label: 'Radar UART Communication', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'presence_detect', label: 'Radar Presence Detection', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'stationary_target', label: 'Stationary Target Tracking', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'mic_capture', label: 'Microphone Capture (INMP441)', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'speaker_playback', label: 'Speaker Playback (PAM8403)', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'bluetooth_comm', label: 'Bluetooth GATT Link', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'wifi_connectivity', label: 'Wi-Fi 2.4GHz Station', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'cloud_comm', label: 'Cloud Backend Reachability', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'battery_monitoring', label: 'Battery ADC Telemetry', state: 'PENDING', detail: 'Not run yet' },
+    { key: 'emergency_notification', label: 'Emergency Alert Channel', state: 'PENDING', detail: 'Not run yet' },
+  ]);
+  const [runningFullSuite, setRunningFullSuite] = useState(false);
+  const [healthHistory, setHealthHistory] = useState<HealthHistoryEntry[]>([]);
+  const [historyCachedOnly, setHistoryCachedOnly] = useState(false);
+  const [sanitizedReportPreview, setSanitizedReportPreview] = useState<string | null>(null);
 
   // Test execution states
   const [refreshing, setRefreshing] = useState(false);
@@ -89,9 +123,17 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
     } catch (e: any) {
       console.warn('[HardwareDiagnostics] Refresh error:', e?.message);
     } finally {
+      try {
+        const qHealth = await PendingEmergencyQueueService.getQueueHealth(user?.id);
+        setPendingQueueCounts({ pending: qHealth.pendingCount, failed: qHealth.authExpiredCount });
+        const devId = connectedDevice?.logicalDeviceId || connectedDevice?.id || deviceHealth?.deviceId || 'WSG-000001';
+        const hist = await DeviceHealthService.fetchHealthHistory(user?.id, devId, 15);
+        setHealthHistory(hist.entries);
+        setHistoryCachedOnly(hist.isCachedOnly);
+      } catch {}
       setRefreshing(false);
     }
-  }, [isBleConnected]);
+  }, [isBleConnected, connectedDevice?.id, connectedDevice?.logicalDeviceId, deviceHealth?.deviceId, user?.id]);
 
   useEffect(() => {
     onRefresh();
@@ -223,6 +265,93 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
     }
   };
 
+  // Centralized deterministic assessment (never confused with emergency safety)
+  const devId = connectedDevice?.logicalDeviceId || connectedDevice?.id || deviceHealth?.deviceId || 'WSG-000001';
+  const healthAssessment = DeviceHealthService.assessDeviceHealth({
+    deviceId: devId,
+    deviceHealth,
+    telemetry,
+    bleConnected: isBleConnected,
+    wifiConnected: wifiStatus === 'CONNECTED',
+    cloudReachable: cloudStatus === 'CONNECTED',
+    gadgetCloudConnected: esp32CloudStatus === 'CONNECTED' || diagSnapshot.gadgetCloudState === 'connected',
+    reconnectAttempts: diagSnapshot.reconnectAttempts,
+    lastWifiFailureReason: diagSnapshot.lastWifiFailureReason,
+    lastDeviceCommMs: diagSnapshot.lastBleSuccessAt,
+    lastCloudHeartbeatMs: diagSnapshot.lastCloudHeartbeatAt,
+    protocolCompatible: diagSnapshot.protocolCompatible,
+    pendingEmergencyCount: pendingQueueCounts.pending,
+    failedEmergencySyncCount: pendingQueueCounts.failed,
+  });
+
+  useEffect(() => {
+    DeviceHealthService.recordTransitionIfNeeded(user?.id, healthAssessment, 'ble_diagnostic').catch(() => {});
+  }, [healthAssessment.state, healthAssessment.faults.length, user?.id]);
+
+  const handleRunFullSuite = async () => {
+    if (isEmergencyActive) {
+      Alert.alert(
+        'Emergency Priority Active',
+        'Diagnostic tests are paused during an active genuine emergency so emergency telemetry & actuators remain unblocked.'
+      );
+      return;
+    }
+    setRunningFullSuite(true);
+    try {
+      const session = ConnectionManager.getActiveSession();
+      const results: DiagnosticTestResult[] = [];
+      const keys: DiagnosticTestKey[] = [
+        'esp32_comm',
+        'radar_comm',
+        'presence_detect',
+        'stationary_target',
+        'mic_capture',
+        'speaker_playback',
+        'bluetooth_comm',
+        'wifi_connectivity',
+        'cloud_comm',
+        'battery_monitoring',
+        'emergency_notification',
+      ];
+      for (const k of keys) {
+        setDiagTests((prev) => prev.map((t) => (t.key === k ? { ...t, state: 'RUNNING', detail: 'Verifying...' } : t)));
+        const r = await DeviceHealthService.runDiagnosticCheck(k, {
+          isEmergencyActive,
+          isBleConnected,
+          sendPing: session ? () => BluetoothService.pingDevice(session, 4000) : undefined,
+          probeCloud: () => DeviceProvisioningService.checkCloudConnectivity(4000),
+          wifiConnected: wifiStatus === 'CONNECTED',
+          telemetry,
+          deviceHealth,
+          checkNotificationReady: () => EmergencyPushService.checkNotificationPermission(),
+          deviceId: devId,
+        });
+        results.push({ ...r, label: diagTests.find((d) => d.key === k)?.label || r.label });
+        setDiagTests((prev) => prev.map((t) => (t.key === k ? { ...r, label: t.label } : t)));
+      }
+      await DeviceHealthService.recordTransitionIfNeeded(user?.id, healthAssessment, 'hardware_self_test');
+      const hist = await DeviceHealthService.fetchHealthHistory(user?.id, devId, 15);
+      setHealthHistory(hist.entries);
+    } finally {
+      setRunningFullSuite(false);
+    }
+  };
+
+  const handleGenerateSupportReport = async () => {
+    const report = DeviceHealthService.generateSanitizedSupportReport(healthAssessment, diagTests, {
+      bluetooth: diagSnapshot.bleState,
+      wifi: wifiStatus,
+      cloud: cloudStatus,
+      gadgetCloud: esp32CloudStatus,
+      monitoringReadiness: diagSnapshot.monitoringReadiness,
+    });
+    const jsonText = JSON.stringify(report, null, 2);
+    setSanitizedReportPreview(jsonText);
+    try {
+      await Share.share({ message: jsonText, title: `WSG-01 Diagnostic Report (${devId})` });
+    } catch {}
+  };
+
   // Real sensor evaluations (Never simulated)
   const radarStatus = !isBleConnected
     ? 'OFFLINE'
@@ -251,6 +380,124 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
         <Text style={styles.subtitle}>
           Genuine physical hardware verification. Tests report real ESP32 sensor state, UART frames, GPIO actuators, and communication latency without simulation.
         </Text>
+      </View>
+
+      {/* 0. Centralized Device Health Assessment & Faults */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={styles.iconBox}>
+            <Cpu size={20} color={healthAssessment.state === 'OPERATIONAL' ? colors.safe : colors.warning} />
+          </View>
+          <View style={styles.headerTextWrap}>
+            <Text style={styles.cardTitle}>Device Health Engine (Hardware Only)</Text>
+            <Text style={styles.cardSub}>Distinct from human safety status • App {APP_VERSION_STRING}</Text>
+          </View>
+          <View
+            style={[
+              styles.badge,
+              healthAssessment.state === 'OPERATIONAL'
+                ? styles.badgeSafe
+                : healthAssessment.state === 'CRITICAL_FAULT' || healthAssessment.state === 'OFFLINE'
+                ? styles.badgeEmergency
+                : styles.badgeWarning,
+            ]}
+          >
+            <Text
+              style={[
+                styles.badgeText,
+                healthAssessment.state === 'OPERATIONAL'
+                  ? styles.badgeTextSafe
+                  : healthAssessment.state === 'CRITICAL_FAULT' || healthAssessment.state === 'OFFLINE'
+                  ? styles.badgeTextEmergency
+                  : styles.badgeTextWarning,
+              ]}
+            >
+              {healthAssessment.state.replace(/_/g, ' ')}
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.resultText}>{healthAssessment.summary}</Text>
+
+        {healthAssessment.faults.map((f) => (
+          <View key={f.code} style={[styles.noteBox, { marginTop: 8 }]}>
+            <AlertTriangle size={15} color={f.severity === 'critical' ? colors.emergency : colors.warningText} style={{ marginRight: 8 }} />
+            <Text style={styles.noteText}>
+              [{f.code}] {f.title} — {f.description}
+            </Text>
+          </View>
+        ))}
+
+        {healthAssessment.recommendations.length > 0 && (
+          <View style={{ marginTop: 10 }}>
+            <Text style={styles.testRowTitle}>Rule-Based Maintenance Actions</Text>
+            {healthAssessment.recommendations.map((rec) => (
+              <Text key={rec.id} style={styles.testRowSub}>
+                • [{rec.priority.toUpperCase()}] {rec.action} — {rec.rationale}
+              </Text>
+            ))}
+          </View>
+        )}
+
+        <TouchableOpacity
+          style={[styles.actionBtnSecondary, { marginTop: 12 }]}
+          onPress={handleRunFullSuite}
+          disabled={runningFullSuite}
+          accessibilityRole="button"
+          accessibilityLabel="Run full verified hardware diagnostic suite"
+        >
+          {runningFullSuite ? (
+            <ActivityIndicator size="small" color={colors.primaryDark} />
+          ) : (
+            <>
+              <RefreshCw size={15} color={colors.primaryDark} style={{ marginRight: 8 }} />
+              <Text style={styles.actionBtnSecondaryText}>Run Verified 11-Point Self-Test Suite</Text>
+            </>
+          )}
+        </TouchableOpacity>
+      </View>
+
+      {/* Diagnostic Matrix */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={styles.iconBox}>
+            <CheckCircle2 size={20} color={colors.primary} />
+          </View>
+          <View style={styles.headerTextWrap}>
+            <Text style={styles.cardTitle}>11-Point Verification Matrix</Text>
+            <Text style={styles.cardSub}>Requires firmware response or physical verification; BLE writes alone never pass</Text>
+          </View>
+        </View>
+        {diagTests.map((t) => (
+          <View key={t.key} style={[styles.testRow, { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 8 }]}>
+            <View style={{ flex: 1, paddingRight: 8 }}>
+              <Text style={styles.testRowTitle}>{t.label}</Text>
+              <Text style={styles.testRowSub}>{t.detail}</Text>
+            </View>
+            <View
+              style={[
+                styles.badge,
+                t.state === 'PASSED'
+                  ? styles.badgeSafe
+                  : t.state === 'FAILED'
+                  ? styles.badgeEmergency
+                  : styles.badgeWarning,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.badgeText,
+                  t.state === 'PASSED'
+                    ? styles.badgeTextSafe
+                    : t.state === 'FAILED'
+                    ? styles.badgeTextEmergency
+                    : styles.badgeTextWarning,
+                ]}
+              >
+                {t.state}
+              </Text>
+            </View>
+          </View>
+        ))}
       </View>
 
       {/* 1. Radar Sensor Diagnostic Card (LD2410C) */}
@@ -473,24 +720,46 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
 
         <View style={styles.metricGrid}>
           <View style={styles.metricCell}>
-            <Text style={styles.metricLabel}>Firmware</Text>
-            <Text style={styles.metricVal}>{deviceHealth?.fw || diagSnapshot.firmwareVersion || 'Unknown'}</Text>
-          </View>
-          <View style={styles.metricCell}>
-            <Text style={styles.metricLabel}>Free Heap</Text>
+            <Text style={styles.metricLabel}>Firmware / Proto</Text>
             <Text style={styles.metricVal}>
-              {deviceHealth?.freeHeap ? `${Math.round(deviceHealth.freeHeap / 1024)} KB` : '—'}
+              {healthAssessment.metrics.firmwareVersion.displayValue} ({healthAssessment.metrics.protocolVersion.displayValue})
             </Text>
           </View>
           <View style={styles.metricCell}>
-            <Text style={styles.metricLabel}>Power Source</Text>
+            <Text style={styles.metricLabel}>Free / Min Heap</Text>
             <Text style={styles.metricVal}>
-              {deviceHealth?.batteryPct !== null && deviceHealth?.batteryPct !== undefined
-                ? `${deviceHealth.batteryPct}% (Battery)`
-                : 'Mains Line (AC 5V)'}
+              {healthAssessment.metrics.freeHeapBytes.displayValue} / {healthAssessment.metrics.minFreeHeapBytes.displayValue}
+            </Text>
+          </View>
+          <View style={styles.metricCell}>
+            <Text style={styles.metricLabel}>Uptime / Reset</Text>
+            <Text style={styles.metricVal}>
+              {healthAssessment.metrics.uptimeSeconds.displayValue} / {healthAssessment.metrics.resetReason.displayValue}
             </Text>
           </View>
         </View>
+
+        <View style={styles.metricGrid}>
+          <View style={styles.metricCell}>
+            <Text style={styles.metricLabel}>Power Source</Text>
+            <Text style={styles.metricVal}>{healthAssessment.battery.powerSource}</Text>
+          </View>
+          <View style={styles.metricCell}>
+            <Text style={styles.metricLabel}>Battery (Measured)</Text>
+            <Text style={styles.metricVal}>{healthAssessment.metrics.batteryPct.displayValue}</Text>
+          </View>
+          <View style={styles.metricCell}>
+            <Text style={styles.metricLabel}>Runtime Estimate</Text>
+            <Text style={styles.metricVal}>
+              {healthAssessment.battery.estimatedRemainingHours !== null
+                ? `~${healthAssessment.battery.estimatedRemainingHours}h (Est.)`
+                : 'Not Supported'}
+            </Text>
+          </View>
+        </View>
+        <Text style={styles.testRowSub}>
+          Battery Basis: {healthAssessment.battery.estimateBasis}
+        </Text>
       </View>
 
       {/* 6. Connectivity Reliability Diagnostics (Sanitized - No Secrets/Credentials) */}
@@ -526,6 +795,55 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
           <Text style={[styles.resultText, styles.resultError]}>
             Last Wi-Fi Failure: {diagSnapshot.lastWifiFailureReason}
           </Text>
+        ) : null}
+      </View>
+
+      {/* 7. Health History & Sanitized Support Bundle */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={styles.iconBox}>
+            <HardDrive size={20} color={colors.primary} />
+          </View>
+          <View style={styles.headerTextWrap}>
+            <Text style={styles.cardTitle}>Health History & Technical Support</Text>
+            <Text style={styles.cardSub}>
+              {historyCachedOnly ? 'Offline cached history' : 'Live synchronized history'} • Zero credentials exported
+            </Text>
+          </View>
+        </View>
+
+        {healthHistory.length === 0 ? (
+          <Text style={styles.testRowSub}>No recent fault transitions recorded for {devId}.</Text>
+        ) : (
+          healthHistory.slice(0, 5).map((h, idx) => (
+            <View key={h.id || `${h.createdAt}-${idx}`} style={[styles.testRow, { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 6 }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.testRowTitle}>
+                  {h.healthState} {h.faultCode ? `(${h.faultCode})` : ''}
+                </Text>
+                <Text style={styles.testRowSub}>{h.summary}</Text>
+              </View>
+              <Text style={styles.testRowSub}>{new Date(h.freshnessAt).toLocaleTimeString()}</Text>
+            </View>
+          ))
+        )}
+
+        <TouchableOpacity
+          style={[styles.actionBtnSecondary, { marginTop: 12 }]}
+          onPress={handleGenerateSupportReport}
+          accessibilityRole="button"
+          accessibilityLabel="Generate sanitized technical support report"
+        >
+          <Send size={15} color={colors.primaryDark} style={{ marginRight: 8 }} />
+          <Text style={styles.actionBtnSecondaryText}>Generate Sanitized Support Report</Text>
+        </TouchableOpacity>
+
+        {sanitizedReportPreview ? (
+          <View style={[styles.noteBox, { marginTop: 10, backgroundColor: colors.surfaceAlt }]}>
+            <Text style={[styles.testRowSub, { fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' }]}>
+              {sanitizedReportPreview.slice(0, 900)}
+            </Text>
+          </View>
         ) : null}
       </View>
     </ScrollView>

@@ -400,7 +400,7 @@ describe('Phase 4 Emergency State Machine, Durable Outbox, Escalation & Recovery
     expect(latenciesMs).toHaveLength(50);
   });
 
-  test('6. Migration 17 state machine, rollback, pgTAP plan(84) & CI workflow parity check', () => {
+  test('6. Migration 17 state machine, rollback, pgTAP plan(88) & CI workflow parity check', () => {
     const repoRoot = fs.existsSync(path.resolve(process.cwd(), 'docs/migrations/17_phase4_emergency_delivery_escalation.sql'))
       ? process.cwd()
       : path.resolve(process.cwd(), '..');
@@ -420,7 +420,7 @@ describe('Phase 4 Emergency State Machine, Durable Outbox, Escalation & Recovery
     expect(m17).toContain('get_emergency_monitoring_details');
     expect(m17).not.toContain("current_user IN ('postgres'");
     expect(m17Rb).toContain('DROP TABLE IF EXISTS public.emergency_escalations');
-    expect(pgtap).toContain('SELECT plan(84);');
+    expect(pgtap).toContain('SELECT plan(88);');
     expect(ci).toContain('process-emergency-escalation/index.ts');
   });
 });

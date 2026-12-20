@@ -503,6 +503,45 @@ async function run() {
       .eq('emergency_event_id', p7Hist.event_uuid);
     assert.equal(histEscRows?.length ?? 0, 0, 'Historical outage recovery must not spawn active escalation cascades');
 
+    // Phase 8 Authenticated Device Health History & Secret Scrubbing Checks
+    const { error: p8OwnerBFaultErr } = await ownerB.client.rpc('record_device_health_history', {
+      p_device_id: testDeviceId,
+      p_event_kind: 'fault_opened',
+      p_health_state: 'CRITICAL_FAULT',
+      p_severity: 'critical',
+      p_diagnostic_source: 'mobile_app',
+      p_summary: 'Forged cross-tenant fault',
+      p_fault_code: 'RADAR_COMM_FAILURE',
+    });
+    assert.ok(p8OwnerBFaultErr, 'Owner B must be blocked from recording health history on Owner A device');
+
+    const { data: p8OpenRes, error: p8OpenErr } = await ownerA.client.rpc('record_device_health_history', {
+      p_device_id: testDeviceId,
+      p_event_kind: 'fault_opened',
+      p_health_state: 'CRITICAL_FAULT',
+      p_severity: 'critical',
+      p_diagnostic_source: 'ble_diagnostic',
+      p_summary: 'Radar fault during Phase 8 test',
+      p_fault_code: 'RADAR_COMM_FAILURE',
+      p_metrics_snapshot: { free_heap: 120000, token: 'secret-must-be-scrubbed' },
+    });
+    assert.ifError(p8OpenErr);
+    assert.equal(p8OpenRes.success, true);
+
+    const { data: p8HistOwner, error: p8HistErr } = await ownerA.client.rpc('get_device_health_history', {
+      p_device_id: testDeviceId,
+      p_limit: 10,
+    });
+    assert.ifError(p8HistErr);
+    assert.ok(p8HistOwner.entries.length >= 1);
+    assert.ok(!JSON.stringify(p8HistOwner).includes('secret-must-be-scrubbed'), 'Health history must scrub secret keys');
+
+    const { error: p8RevokedReadErr } = await pendingCg.client.rpc('get_device_health_history', {
+      p_device_id: testDeviceId,
+      p_limit: 10,
+    });
+    assert.ok(p8RevokedReadErr, 'Revoked caregiver must be denied get_device_health_history');
+
     // Performance measurement sample across 10 real ingress calls on local stack (using rotated device secret)
     const latencies = [];
     for (let i = 0; i < 10; i++) {

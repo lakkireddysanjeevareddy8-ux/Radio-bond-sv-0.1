@@ -306,7 +306,7 @@ describe('Phase 7: Offline Operation, Persistent Emergency Outbox & Store-and-Fo
     expect(snap).toBeNull();
   });
 
-  test('6. Migration 20 offline sync RPC, pgTAP plan(84), native Android capture & CI parity verification', () => {
+  test('6. Migration 20 offline sync RPC, pgTAP plan(88), native Android capture & CI parity verification', () => {
     const repoRoot = fs.existsSync(path.resolve(process.cwd(), 'docs/migrations/20_phase7_offline_reliability.sql'))
       ? process.cwd()
       : path.resolve(process.cwd(), '..');
@@ -323,7 +323,7 @@ describe('Phase 7: Offline Operation, Persistent Emergency Outbox & Store-and-Fo
     expect(m20).toContain('REVOKE ALL ON FUNCTION public.sync_offline_emergency_event');
     expect(m20Rb).toContain('DROP FUNCTION IF EXISTS public.sync_offline_emergency_event');
 
-    expect(pgtap).toContain('SELECT plan(84);');
+    expect(pgtap).toContain('SELECT plan(88);');
     expect(pgtap).toContain('ACTIVE_EMERGENCY:true');
     expect(pgtap).toContain('HISTORICAL_OUTAGE_RECOVERY:resolved');
 

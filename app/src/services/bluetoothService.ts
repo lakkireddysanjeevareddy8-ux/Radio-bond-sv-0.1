@@ -1590,7 +1590,12 @@ export class BluetoothService {
       const fwVer = hb.fw || parsed.fw || curHealth?.fw || curConn?.firmwareVersion;
       const realUptime = typeof hb.uptime === 'number' ? hb.uptime : (typeof parsed.uptime === 'number' ? parsed.uptime : (curHealth?.uptime || 0));
       const realHeap = typeof hb.free_heap === 'number' ? hb.free_heap : (typeof parsed.free_heap === 'number' ? parsed.free_heap : curHealth?.freeHeap);
+      const realMinHeap = typeof hb.min_free_heap === 'number' ? hb.min_free_heap : (typeof parsed.min_free_heap === 'number' ? parsed.min_free_heap : curHealth?.minFreeHeap);
       const realRssi = typeof hb.rssi === 'number' ? hb.rssi : (typeof parsed.rssi === 'number' ? parsed.rssi : (session.device.rssi || curHealth?.rssi));
+      const realProto = typeof hb.protocol === 'number' ? hb.protocol : (typeof parsed.protocol === 'number' ? parsed.protocol : curHealth?.protocolVersion);
+      const rawBatPct = typeof hb.battery_pct === 'number' ? hb.battery_pct : (typeof parsed.battery_pct === 'number' ? parsed.battery_pct : (typeof parsed.battery === 'number' ? parsed.battery : null));
+      const rawBatMv = typeof hb.battery_mv === 'number' ? hb.battery_mv : (typeof parsed.battery_mv === 'number' ? parsed.battery_mv : null);
+      const rawTempC = typeof hb.temp_c === 'number' ? hb.temp_c : (typeof parsed.temp_c === 'number' ? parsed.temp_c : null);
 
       useAppStore.getState().setRadarStatus(radarSt);
       useAppStore.getState().setMicStatus(micSt);
@@ -1599,13 +1604,17 @@ export class BluetoothService {
         deviceId: hbDevId,
         logicalDeviceId: logicalId,
         macAddress: macAddr,
-        batteryPct: typeof parsed.battery === 'number' ? parsed.battery : null,
+        batteryPct: rawBatPct,
+        batteryVoltageMv: rawBatMv,
+        isCharging: typeof (hb.charging ?? parsed.charging) === 'boolean' ? Boolean(hb.charging ?? parsed.charging) : null,
+        powerSource: hb.power_source || parsed.power_source || (rawBatPct !== null ? 'BATTERY' : 'MAINS'),
+        temperatureC: rawTempC,
         rssi: realRssi,
         lastSeenAt: new Date().toISOString(),
         radarStatus: radarSt,
         micStatus: micSt,
-        voiceInferenceStatus: 'DISABLED',
-        speakerStatus: 'OK',
+        voiceInferenceStatus: hb.voice_inference === 'ACTIVE' ? 'ACTIVE' : 'DISABLED',
+        speakerStatus: curHealth?.speakerStatus || 'UNSUPPORTED',
         buzzerStatus: 'OK',
         sensorsOk: hb.sensors_ok !== undefined ? Boolean(hb.sensors_ok) : (radarSt === 'OK'),
         wifiStatus: (hb.wifi_state === 'CONNECTED' || parsed.wifi_state === 'CONNECTED') ? 'CONNECTED' : 'OFFLINE',
@@ -1614,6 +1623,12 @@ export class BluetoothService {
         bleStatus: 'CONNECTED',
         uptime: realUptime,
         freeHeap: realHeap,
+        minFreeHeap: realMinHeap,
+        resetReason: hb.reset_reason || parsed.reset_reason || curHealth?.resetReason || null,
+        protocolVersion: realProto ?? null,
+        emergencyQueueDepth: typeof (hb.emg_queue_depth ?? parsed.emg_queue_depth) === 'number'
+          ? Number(hb.emg_queue_depth ?? parsed.emg_queue_depth)
+          : null,
         fw: fwVer,
         rawPayload: parsed,
       });
