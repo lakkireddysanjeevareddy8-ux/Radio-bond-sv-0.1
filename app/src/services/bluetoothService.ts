@@ -1911,6 +1911,9 @@ export class BluetoothService {
           });
           console.log(`[event] showing emergency UI: ${itemEventId}`);
           EmergencyPushService.handleIncomingPush(emergencyEvent);
+          try {
+            require('./PendingEmergencyQueueService').PendingEmergencyQueueService?.recordAndSyncEmergency?.(emergencyEvent)?.catch?.(() => {});
+          } catch {}
           useAppStore.getState().setActiveEmergency(emergencyEvent);
           this.emergencyListeners.forEach((listener) => {
             try { listener(emergencyEvent); } catch (e) { console.warn('[event] listener error:', e); }
@@ -1992,6 +1995,9 @@ export class BluetoothService {
       });
       console.log(`[event] showing emergency UI: ${emergencyEvent.eventId}`);
       EmergencyPushService.handleIncomingPush(emergencyEvent);
+      try {
+        require('./PendingEmergencyQueueService').PendingEmergencyQueueService?.recordAndSyncEmergency?.(emergencyEvent)?.catch?.(() => {});
+      } catch {}
       useAppStore.getState().setActiveEmergency(emergencyEvent);
 
       // Notify any registered external listeners

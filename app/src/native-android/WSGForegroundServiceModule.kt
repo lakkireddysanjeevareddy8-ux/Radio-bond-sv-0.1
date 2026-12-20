@@ -284,6 +284,43 @@ class WSGForegroundServiceModule(private val reactContext: ReactApplicationConte
     }
 
     @ReactMethod
+    fun getPendingEmergencyEvents(promise: Promise) {
+        try {
+            val auth = WSGNativeConfigStore.getAuthConfig(reactContext)
+            val currentUserId = auth.userId
+            val list = WSGNativeConfigStore.getPendingEmergencies(reactContext)
+            val arr: WritableArray = Arguments.createArray()
+            for (item in list) {
+                if (!currentUserId.isNullOrBlank() && item.userId != currentUserId) continue
+                val m = Arguments.createMap()
+                m.putString("eventId", item.eventId)
+                m.putString("deviceId", item.deviceId)
+                m.putString("deviceName", item.deviceName)
+                m.putString("location", item.location)
+                m.putString("trigger", item.trigger)
+                m.putBoolean("isTest", item.isTest)
+                m.putString("userId", item.userId)
+                m.putDouble("detectedAtMs", item.detectedAtMs.toDouble())
+                m.putDouble("queuedAtMs", item.queuedAtMs.toDouble())
+                arr.pushMap(m)
+            }
+            promise.resolve(arr)
+        } catch (e: Exception) {
+            promise.reject("GET_PENDING_EMERGENCIES_FAILED", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun markPendingEmergencySynced(eventId: String, promise: Promise) {
+        try {
+            WSGNativeConfigStore.removePendingEmergency(reactContext, eventId)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("MARK_EMERGENCY_SYNCED_FAILED", e.message, e)
+        }
+    }
+
+    @ReactMethod
     fun flushPendingAcknowledgements(promise: Promise) {
         try {
             WSGNativeAckSync.flushPendingAsync(reactContext) { synced, remaining ->

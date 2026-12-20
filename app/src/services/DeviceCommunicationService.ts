@@ -243,6 +243,12 @@ export class DeviceCommunicationService {
   public async fetchAuthorizedConnectivitySnapshot(deviceId: string): Promise<any | null> {
     if (!deviceId) return null;
     try {
+      // Emergency priority over ordinary telemetry snapshots
+      if (require('./PendingEmergencyQueueService').PendingEmergencyQueueService?.isEmergencyPriorityActive?.()) {
+        return null;
+      }
+    } catch {}
+    try {
       if (typeof (supabase as any).rpc === 'function') {
         const { data, error } = await (supabase as any).rpc('get_device_connectivity_snapshot', {
           p_device_id: deviceId,
@@ -468,41 +474,15 @@ export class DeviceCommunicationService {
     // 1. Dispatch locally
     this.onEmergencyEvent?.(event);
 
-    // 2. Persist to Supabase if connected (separate UUID primary key vs hardware external_event_id)
+    // 2. Persist durably via store-and-forward offline emergency outbox (never silently drop on network failure)
     try {
-      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(eventId);
-      const { error: evErr } = await supabase.from('emergency_events').insert({
-        ...(isUuid ? { id: eventId } : {}),
-        external_event_id: eventId,
-        owner_user_id: user?.id,
-        device_id: params.deviceId,
-        event_type: params.isTest ? 'test_emergency' : 'emergency',
-        severity: (params.severity || 'CRITICAL').toLowerCase(),
-        status: 'active',
-        trigger: params.trigger,
-        is_test: Boolean(params.isTest),
-        source: params.isTest ? 'test' : (params.source || 'manual_device_trigger'),
-        server_received_at: event.timestamp,
-        metadata: params.metadata || {},
-      });
-      if (evErr) {
-        console.warn('[DeviceCommunicationService] emergency_events insert error:', evErr.message);
-      }
-
-      // Also insert into legacy emergencies table for compatibility
-      const { error: legacyErr } = await supabase.from('emergencies').insert({
-        device_id: params.deviceId,
-        owner_user_id: user?.id,
-        external_event_id: eventId,
-        trigger: params.trigger,
-        status: 'ACTIVE',
-        is_test: Boolean(params.isTest),
-      });
-      if (legacyErr) {
-        console.warn('[DeviceCommunicationService] emergencies insert note:', legacyErr.message);
+      const { PendingEmergencyQueueService } = require('./PendingEmergencyQueueService');
+      const syncResult = await PendingEmergencyQueueService.recordAndSyncEmergency(event, { syncNow: true });
+      if (syncResult.syncStatus !== 'SYNCED') {
+        logger.warn('EMERGENCY', `Emergency queued offline pending sync (${syncResult.syncStatus}): ${eventId}`);
       }
     } catch (e) {
-      console.warn('[DeviceCommunicationService] Could not persist emergency event to Supabase:', e);
+      console.warn('[DeviceCommunicationService] Could not queue/persist emergency event:', e);
     }
 
     // 3. Start escalation

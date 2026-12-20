@@ -66,6 +66,8 @@ import {
   MonitoringReadinessService,
   MonitoringReadinessReport,
 } from '../services/MonitoringReadinessService';
+import { PendingEmergencyQueueService } from '../services/PendingEmergencyQueueService';
+import { PendingAckQueueService } from '../services/PendingAckQueueService';
 
 export const DashboardScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -115,6 +117,11 @@ export const DashboardScreen: React.FC = () => {
   const isCloudConnected = cloudStatus === 'CONNECTED';
   const [isConnectionDetailsExpanded, setIsConnectionDetailsExpanded] = useState<boolean>(false);
   const [readinessReport, setReadinessReport] = useState<MonitoringReadinessReport | null>(null);
+  const [pendingSyncSummary, setPendingSyncSummary] = useState<{ emergencies: number; acks: number; authExpired: number }>({
+    emergencies: 0,
+    acks: 0,
+    authExpired: 0,
+  });
 
   // Periodic Cloud Ingress reachability check via single source of truth in useAppStore
   useEffect(() => {
@@ -134,6 +141,22 @@ export const DashboardScreen: React.FC = () => {
       MonitoringReadinessService.evaluateReadiness()
         .then((report) => {
           if (!cancelled) setReadinessReport(report);
+        })
+        .catch(() => {});
+      Promise.all([
+        PendingEmergencyQueueService.getQueueHealth().catch(() => null),
+        PendingAckQueueService.getQueue().catch(() => []),
+      ])
+        .then(([emgHealth, ackItems]) => {
+          if (cancelled) return;
+          const pendingAcks = Array.isArray(ackItems)
+            ? ackItems.filter((a) => a.syncStatus !== 'SYNCED').length
+            : 0;
+          setPendingSyncSummary({
+            emergencies: emgHealth?.pendingCount || 0,
+            acks: pendingAcks,
+            authExpired: emgHealth?.authExpiredCount || 0,
+          });
         })
         .catch(() => {});
     };
@@ -341,6 +364,12 @@ export const DashboardScreen: React.FC = () => {
       customExplanation = !isCloudConnected
         ? 'Local BLE monitoring is active. Cloud emergency backend is currently unreachable from this phone.'
         : 'Local BLE monitoring is active. Remote gadget-to-cloud emergency delivery is unconfigured on WSG-01.';
+    } else if (pendingSyncSummary.emergencies > 0 || pendingSyncSummary.acks > 0) {
+      safetyStatus = 'LIMITED_PROTECTION';
+      customExplanation =
+        pendingSyncSummary.authExpired > 0
+          ? `${pendingSyncSummary.emergencies} offline emergency event(s) require fresh sign-in to complete cloud synchronization.`
+          : `Synchronizing ${pendingSyncSummary.emergencies + pendingSyncSummary.acks} queued offline safety item(s) with cloud backend.`;
     }
   }
 
@@ -737,6 +766,24 @@ export const DashboardScreen: React.FC = () => {
                   <Text style={styles.connDetailLabel}>Remote Emergency Push:</Text>
                   <Text style={[styles.connDetailValue, { color: isRemoteDeliveryAvailable ? colors.safe : colors.warning }]}>
                     {isRemoteDeliveryAvailable ? 'End-to-End Ready' : 'Degraded / Local Only'}
+                  </Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Offline Sync Queue:</Text>
+                  <Text
+                    style={[
+                      styles.connDetailValue,
+                      {
+                        color:
+                          pendingSyncSummary.emergencies + pendingSyncSummary.acks > 0
+                            ? colors.warning
+                            : colors.safe,
+                      },
+                    ]}
+                  >
+                    {pendingSyncSummary.emergencies + pendingSyncSummary.acks > 0
+                      ? `${pendingSyncSummary.emergencies} Emg • ${pendingSyncSummary.acks} Ack Pending`
+                      : 'All Synchronized'}
                   </Text>
                 </View>
               </Card>

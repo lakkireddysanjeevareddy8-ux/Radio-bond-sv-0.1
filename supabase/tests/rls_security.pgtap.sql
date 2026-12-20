@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(80);
+SELECT plan(84);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -730,6 +730,41 @@ SELECT is(
   'halted_acknowledged:0',
   'Caregiver synchronized acknowledgement halts escalation row and prevents subsequent due escalation claims'
 );
+
+-- 13. Phase 7 Offline Store-and-Forward Emergency Synchronization Assertions (Assertions 81-84)
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '22222222-2222-4222-8222-222222222222', true);
+SELECT set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","email":"ownerb@wsg.test","role":"authenticated"}', true);
+
+SELECT throws_ok(
+  $$ SELECT public.sync_offline_emergency_event('WSG-PGTAP-2C', 'EVT-P7-FORGED-1', 'RADAR_FALL') $$,
+  '42501', NULL, 'Owner B cannot synchronize offline emergencies onto Owner A device'
+);
+
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-4111-8111-111111111111', true);
+SELECT set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","email":"ownera@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (public.sync_offline_emergency_event('WSG-PGTAP-2C', 'EVT-P7-ACTIVE-1', 'RADAR_FALL', 'fall_or_immobility', 'critical', false, now() - interval '2 minutes') ->> 'classification') || ':' ||
+  (public.sync_offline_emergency_event('WSG-PGTAP-2C', 'EVT-P7-ACTIVE-1', 'RADAR_FALL', 'fall_or_immobility', 'critical', false, now() - interval '2 minutes') ->> 'duplicate'),
+  'ACTIVE_EMERGENCY:true',
+  'Owner offline active emergency sync classifies ACTIVE_EMERGENCY and deduplicates subsequent retries idempotently'
+);
+
+SELECT is(
+  (public.sync_offline_emergency_event('WSG-PGTAP-2C', 'EVT-P7-HIST-1', 'BUTTON', 'manual_device_trigger', 'critical', false, now() - interval '45 minutes') ->> 'classification') || ':' ||
+  (public.sync_offline_emergency_event('WSG-PGTAP-2C', 'EVT-P7-HIST-1', 'BUTTON', 'manual_device_trigger', 'critical', false, now() - interval '45 minutes') ->> 'status'),
+  'HISTORICAL_OUTAGE_RECOVERY:resolved',
+  'Long-outage emergency (>15m) is recovered cleanly as HISTORICAL_OUTAGE_RECOVERY without false active alarm'
+);
+
+SET LOCAL ROLE anon;
+SELECT throws_ok(
+  $$ SELECT public.sync_offline_emergency_event('WSG-PGTAP-2C', 'EVT-P7-ANON-1', 'BUTTON') $$,
+  '42501', NULL, 'Anonymous role cannot invoke sync_offline_emergency_event'
+);
+
+RESET ROLE;
 
 SELECT * FROM finish();
 ROLLBACK;

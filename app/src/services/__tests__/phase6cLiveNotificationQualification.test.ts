@@ -96,7 +96,7 @@ describe('Phase 6C: Live Emergency Notification Integration, Token Hygiene & Sch
     expect(dashboardSrc).toContain('Remote Emergency Push:');
   });
 
-  test('4. Migration 19 pg_cron scheduler, rollback, pgTAP plan(80) & HTTP integration multi-user E2E parity', () => {
+  test('4. Migration 19 pg_cron scheduler, rollback, pgTAP plan(84) & HTTP integration multi-user E2E parity', () => {
     const repoRoot = fs.existsSync(path.resolve(process.cwd(), 'docs/migrations/19_phase6c_escalation_cron_and_readiness.sql'))
       ? process.cwd()
       : path.resolve(process.cwd(), '..');
@@ -113,7 +113,7 @@ describe('Phase 6C: Live Emergency Notification Integration, Token Hygiene & Sch
     expect(m19Rb).toContain("cron.unschedule('wsg-process-emergency-escalation')");
     expect(m19Rb).toContain('DROP FUNCTION IF EXISTS public.get_staging_scheduler_status()');
 
-    expect(pgtap).toContain('SELECT plan(80);');
+    expect(pgtap).toContain('SELECT plan(84);');
     expect(pgtap).toContain('halted_acknowledged:0');
     expect(ci).toContain('19_phase6c_escalation_cron_and_readiness_rollback.sql');
     expect(ci).toContain('19_phase6c_escalation_cron_and_readiness.sql');

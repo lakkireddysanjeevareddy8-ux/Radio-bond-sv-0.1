@@ -455,6 +455,54 @@ async function run() {
     const { error: schedUserErr } = await ownerB.client.rpc('get_staging_scheduler_status');
     assert.ok(schedUserErr, 'Regular authenticated user must be denied get_staging_scheduler_status');
 
+    // Phase 7 Store-and-Forward Offline Emergency Sync Checks
+    const { error: p7UnauthErr } = await ownerB.client.rpc('sync_offline_emergency_event', {
+      p_device_id: testDeviceId,
+      p_external_event_id: `evt-p7-forged-${suffix}`,
+      p_trigger: 'RADAR_FALL',
+    });
+    assert.ok(p7UnauthErr, 'Unrelated Owner B must be blocked from offline store-and-forward sync on Owner A device');
+
+    const activeOfflineExtId = `evt-p7-active-${suffix}`;
+    const { data: p7Active1, error: p7ActErr1 } = await ownerA.client.rpc('sync_offline_emergency_event', {
+      p_device_id: testDeviceId,
+      p_external_event_id: activeOfflineExtId,
+      p_trigger: 'RADAR_FALL',
+      p_detected_at: new Date(Date.now() - 120 * 1000).toISOString(),
+    });
+    assert.ifError(p7ActErr1);
+    assert.equal(p7Active1.classification, 'ACTIVE_EMERGENCY');
+    assert.equal(p7Active1.duplicate, false);
+
+    // Retry / duplicate store-and-forward sync returns idempotent duplicate=true
+    const { data: p7ActiveDup, error: p7ActErrDup } = await ownerA.client.rpc('sync_offline_emergency_event', {
+      p_device_id: testDeviceId,
+      p_external_event_id: activeOfflineExtId,
+      p_trigger: 'RADAR_FALL',
+      p_detected_at: new Date(Date.now() - 120 * 1000).toISOString(),
+    });
+    assert.ifError(p7ActErrDup);
+    assert.equal(p7ActiveDup.duplicate, true);
+    assert.equal(p7ActiveDup.event_uuid, p7Active1.event_uuid);
+
+    // Prolonged outage recovery (>15m) preserved cleanly as HISTORICAL_OUTAGE_RECOVERY without delayed alarm cascade
+    const histOfflineExtId = `evt-p7-hist-${suffix}`;
+    const { data: p7Hist, error: p7HistErr } = await ownerA.client.rpc('sync_offline_emergency_event', {
+      p_device_id: testDeviceId,
+      p_external_event_id: histOfflineExtId,
+      p_trigger: 'BUTTON',
+      p_detected_at: new Date(Date.now() - 45 * 60 * 1000).toISOString(),
+    });
+    assert.ifError(p7HistErr);
+    assert.equal(p7Hist.classification, 'HISTORICAL_OUTAGE_RECOVERY');
+    assert.equal(p7Hist.status, 'resolved');
+
+    const { data: histEscRows } = await admin
+      .from('emergency_escalations')
+      .select('id')
+      .eq('emergency_event_id', p7Hist.event_uuid);
+    assert.equal(histEscRows?.length ?? 0, 0, 'Historical outage recovery must not spawn active escalation cascades');
+
     // Performance measurement sample across 10 real ingress calls on local stack (using rotated device secret)
     const latencies = [];
     for (let i = 0; i < 10; i++) {

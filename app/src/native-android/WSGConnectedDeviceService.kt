@@ -616,6 +616,27 @@ class WSGConnectedDeviceService : Service() {
         }
         WSGNativeConfigStore.markEventProcessed(this, eventId)
 
+        // Capture event durably into native outbox so JS termination/reboot or internet loss never drops it
+        val cfg = WSGNativeConfigStore.getMonitoringConfig(this)
+        val auth = WSGNativeConfigStore.getAuthConfig(this)
+        val nowMs = System.currentTimeMillis()
+        if (cfg.isOwner && !auth.userId.isNullOrBlank()) {
+            WSGNativeConfigStore.enqueuePendingEmergency(
+                this,
+                WSGNativeConfigStore.PendingEmergencyEntry(
+                    eventId = eventId,
+                    deviceId = deviceId,
+                    deviceName = deviceName,
+                    location = location,
+                    trigger = trigger,
+                    isTest = isTest,
+                    userId = auth.userId,
+                    detectedAtMs = nowMs,
+                    queuedAtMs = nowMs
+                )
+            )
+        }
+
         WSGForegroundServiceModule.emitEventToJs(
             "wsgNativeEmergencyReceived",
             mapOf(

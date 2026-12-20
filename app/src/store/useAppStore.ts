@@ -283,6 +283,15 @@ export const useAppStore = create<AppState>((set, get) => ({
         supabaseStatus: newStatus,
         cloudStatus: newStatus,
       });
+      if (isOk) {
+        try {
+          const { PendingEmergencyQueueService } = require('../services/PendingEmergencyQueueService');
+          const { PendingAckQueueService } = require('../services/PendingAckQueueService');
+          Promise.resolve(PendingEmergencyQueueService?.flushPending?.())
+            .then(() => PendingAckQueueService?.flushPending?.())
+            .catch?.(() => {});
+        } catch {}
+      }
       return isOk;
     } catch {
       set({
@@ -363,6 +372,15 @@ export const useAppStore = create<AppState>((set, get) => ({
           } catch {}
         }
         set({ user: newSession?.user ?? null, session: newSession ?? null });
+        if (nextUid && (_event === 'SIGNED_IN' || _event === 'TOKEN_REFRESHED')) {
+          try {
+            const { PendingEmergencyQueueService } = require('../services/PendingEmergencyQueueService');
+            const { PendingAckQueueService } = require('../services/PendingAckQueueService');
+            Promise.resolve(PendingEmergencyQueueService?.flushPending?.(nextUid, { forceImmediate: true }))
+              .then(() => PendingAckQueueService?.flushPending?.(nextUid, { respectBackoff: false }))
+              .catch?.(() => {});
+          } catch {}
+        }
       });
 
       const deviceUuid = process.env.EXPO_PUBLIC_DEVICE_UUID;

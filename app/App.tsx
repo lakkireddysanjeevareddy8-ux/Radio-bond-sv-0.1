@@ -63,7 +63,11 @@ export default function App() {
       setActiveEmergency(event);
     });
     try {
-      require('./src/services/PendingAckQueueService').PendingAckQueueService?.flushPending?.().catch?.(() => {});
+      const { PendingEmergencyQueueService } = require('./src/services/PendingEmergencyQueueService');
+      const { PendingAckQueueService } = require('./src/services/PendingAckQueueService');
+      Promise.resolve(PendingEmergencyQueueService?.flushPending?.())
+        .then(() => PendingAckQueueService?.flushPending?.())
+        .catch?.(() => {});
     } catch {}
 
     // Ensure active BLE Event Characteristic monitoring is running
@@ -128,20 +132,25 @@ export default function App() {
             if (!payload?.eventId) return;
             if (!EmergencyPushService.isEventAlreadyProcessed(payload.eventId)) {
               EmergencyPushService.markEventProcessed(payload.eventId);
-              setActiveEmergency({
+              const nativeEmergency = {
                 id: payload.eventId,
                 eventId: payload.eventId,
                 deviceId: payload.deviceId || 'WSG-01',
                 deviceName: payload.deviceName || 'Washroom Safety Guardian',
-                type: 'EMERGENCY',
-                eventType: 'EMERGENCY',
+                type: 'EMERGENCY' as const,
+                eventType: 'EMERGENCY' as const,
                 trigger: payload.trigger || 'BLE_FALL_EMERGENCY',
-                severity: 'CRITICAL',
+                severity: 'CRITICAL' as const,
                 timestamp: new Date().toISOString(),
-                status: 'ACTIVE',
+                status: 'ACTIVE' as const,
                 isTestAlert: Boolean(payload.isTest),
                 metadata: { room: payload.location || 'Washroom' },
-              });
+              };
+              try {
+                require('./src/services/PendingEmergencyQueueService').PendingEmergencyQueueService
+                  ?.recordAndSyncEmergency?.(nativeEmergency)?.catch?.(() => {});
+              } catch {}
+              setActiveEmergency(nativeEmergency);
             }
           });
           const nativeAckSub = DeviceEventEmitter.addListener('wsgNativeAckResult', () => {

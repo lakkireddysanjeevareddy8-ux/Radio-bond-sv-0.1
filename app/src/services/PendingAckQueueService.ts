@@ -1,6 +1,7 @@
 import { NativeModules, Platform } from 'react-native';
 import { storage } from '../utils/storage';
 import { logger } from '../utils/logger';
+import { computeBackoffDelayMs } from './PendingEmergencyQueueService';
 
 export type AckSyncStatus =
   | 'SYNCED'
@@ -16,6 +17,7 @@ export interface QueuedEmergencyAck {
   userId: string;
   queuedAtMs: number;
   attempts: number;
+  nextRetryAtMs?: number;
   syncStatus: AckSyncStatus;
   lastError?: string | null;
 }
@@ -130,7 +132,14 @@ class PendingAckQueueServiceClass {
   }
 
   private async saveQueue(userId: string, items: QueuedEmergencyAck[]): Promise<void> {
-    const clean = items.filter((i) => i.userId === userId).slice(-50);
+    const owned = items.filter((i) => i.userId === userId);
+    const unsynced = owned.filter((i) => i.syncStatus !== 'SYNCED');
+    const synced = owned.filter((i) => i.syncStatus === 'SYNCED');
+    // Prioritize preserving unsynced acknowledgements over completed history
+    const clean =
+      unsynced.length >= 50
+        ? unsynced.slice(-50)
+        : [...synced.slice(-(50 - unsynced.length)), ...unsynced];
     await storage.setJSON(this.storageKey(userId), clean);
     this.notifyListeners(clean);
   }
@@ -190,6 +199,7 @@ class PendingAckQueueServiceClass {
     if (userId) {
       const existing = await this.getQueue(userId);
       const prev = existing.find((i) => i.eventId === cleanEventId);
+      const attempts = (prev?.attempts || 0) + 1;
       const nextEntry: QueuedEmergencyAck = {
         eventId: cleanEventId,
         deviceId,
@@ -197,7 +207,8 @@ class PendingAckQueueServiceClass {
         actorName,
         userId,
         queuedAtMs: prev?.queuedAtMs || Date.now(),
-        attempts: (prev?.attempts || 0) + 1,
+        attempts,
+        nextRetryAtMs: Date.now() + computeBackoffDelayMs(attempts),
         syncStatus: res.syncStatus,
         lastError: res.message,
       };
@@ -209,7 +220,10 @@ class PendingAckQueueServiceClass {
     return res;
   }
 
-  public async flushPending(targetUserId?: string | null): Promise<{
+  public async flushPending(
+    targetUserId?: string | null,
+    options: { respectBackoff?: boolean } = {}
+  ): Promise<{
     syncedCount: number;
     remainingCount: number;
     rejectedCount: number;
@@ -251,10 +265,16 @@ class PendingAckQueueServiceClass {
       let syncedCount = 0;
       let rejectedCount = 0;
       const remaining: QueuedEmergencyAck[] = [];
+      const nowMs = Date.now();
 
       for (const item of items) {
         if (item.userId !== uid) continue;
         if (item.syncStatus === 'SYNCED' || item.syncStatus === 'UNAUTHORIZED_FORBIDDEN') continue;
+
+        if (options.respectBackoff === true && item.syncStatus === 'PENDING_SYNC' && (item.nextRetryAtMs || 0) > nowMs) {
+          remaining.push(item);
+          continue;
+        }
 
         const res = await this.dispatchAckRpc(
           supabase,
@@ -271,9 +291,11 @@ class PendingAckQueueServiceClass {
           rejectedCount += 1;
           logger.warn('ACK_SYNC', `Purged unauthorized pending ack for event ${item.eventId}: ${res.message}`);
         } else {
+          const nextAttempts = item.attempts + 1;
           remaining.push({
             ...item,
-            attempts: item.attempts + 1,
+            attempts: nextAttempts,
+            nextRetryAtMs: res.syncStatus === 'AUTH_EXPIRED' ? nowMs : nowMs + computeBackoffDelayMs(nextAttempts),
             syncStatus: res.syncStatus,
             lastError: res.message,
           });

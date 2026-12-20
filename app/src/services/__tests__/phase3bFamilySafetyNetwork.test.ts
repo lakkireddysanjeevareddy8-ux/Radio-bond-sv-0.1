@@ -512,6 +512,6 @@ describe('Phase 3B Family Safety Network & Multi-User Device Sharing', () => {
     expect(m16).toContain('get_device_family_overview');
     expect(m16).toContain('deactivate_user_push_token');
     expect(m16Rb).toContain('DROP TABLE IF EXISTS public.emergency_acknowledgements');
-    expect(pgtap).toContain('SELECT plan(80);');
+    expect(pgtap).toContain('SELECT plan(84);');
   });
 });

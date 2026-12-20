@@ -56,6 +56,7 @@ object WSGNativeConfigStore {
     private const val KEY_PROCESSED_EVENTS = "processed_events_json"
     private const val KEY_CLOSED_EVENTS = "closed_events_json"
     private const val KEY_PENDING_ACKS = "pending_acks_json"
+    private const val KEY_PENDING_EMERGENCIES = "pending_emergencies_json"
 
     private const val KEY_LAST_RECOVERY_REASON = "last_recovery_reason"
     private const val KEY_LAST_RECOVERY_AT_MS = "last_recovery_at_ms"
@@ -106,6 +107,18 @@ object WSGNativeConfigStore {
         val attempts: Int,
         val syncStatus: String, // PENDING_SYNC | SYNCED | AUTH_EXPIRED | UNAUTHORIZED_FORBIDDEN
         val lastError: String? = null
+    )
+
+    data class PendingEmergencyEntry(
+        val eventId: String,
+        val deviceId: String,
+        val deviceName: String,
+        val location: String,
+        val trigger: String,
+        val isTest: Boolean,
+        val userId: String,
+        val detectedAtMs: Long,
+        val queuedAtMs: Long
     )
 
     fun saveMonitoringConfig(
@@ -201,6 +214,7 @@ object WSGNativeConfigStore {
             .remove(KEY_USER_EMAIL)
             .remove(KEY_TOKEN_EXPIRES_AT)
             .remove(KEY_PENDING_ACKS)
+            .remove(KEY_PENDING_EMERGENCIES)
             .remove(KEY_PROCESSED_EVENTS)
             .apply()
     }
@@ -380,6 +394,70 @@ object WSGNativeConfigStore {
             arr.put(obj)
         }
         prefs(context).edit().putString(KEY_PENDING_ACKS, arr.toString()).apply()
+    }
+
+    @Synchronized
+    fun enqueuePendingEmergency(context: Context, entry: PendingEmergencyEntry) {
+        if (entry.eventId.isBlank() || entry.userId.isBlank()) return
+        val list = getPendingEmergencies(context).filterNot {
+            it.eventId == entry.eventId && it.userId == entry.userId
+        }.toMutableList()
+        list.add(entry)
+        savePendingEmergencies(context, list)
+    }
+
+    @Synchronized
+    fun getPendingEmergencies(context: Context): List<PendingEmergencyEntry> {
+        val raw = prefs(context).getString(KEY_PENDING_EMERGENCIES, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val result = mutableListOf<PendingEmergencyEntry>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                result.add(
+                    PendingEmergencyEntry(
+                        eventId = obj.optString("eventId"),
+                        deviceId = obj.optString("deviceId"),
+                        deviceName = obj.optString("deviceName", "Washroom Safety Guardian"),
+                        location = obj.optString("location", "Washroom"),
+                        trigger = obj.optString("trigger", "BLE_FALL_EMERGENCY"),
+                        isTest = obj.optBoolean("isTest", false),
+                        userId = obj.optString("userId"),
+                        detectedAtMs = obj.optLong("detectedAtMs", System.currentTimeMillis()),
+                        queuedAtMs = obj.optLong("queuedAtMs", System.currentTimeMillis())
+                    )
+                )
+            }
+            result
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    fun removePendingEmergency(context: Context, eventId: String) {
+        if (eventId.isBlank()) return
+        val remaining = getPendingEmergencies(context).filterNot { it.eventId == eventId }
+        savePendingEmergencies(context, remaining)
+    }
+
+    @Synchronized
+    private fun savePendingEmergencies(context: Context, entries: List<PendingEmergencyEntry>) {
+        val arr = JSONArray()
+        for (e in entries.takeLast(75)) {
+            val obj = JSONObject()
+            obj.put("eventId", e.eventId)
+            obj.put("deviceId", e.deviceId)
+            obj.put("deviceName", e.deviceName)
+            obj.put("location", e.location)
+            obj.put("trigger", e.trigger)
+            obj.put("isTest", e.isTest)
+            obj.put("userId", e.userId)
+            obj.put("detectedAtMs", e.detectedAtMs)
+            obj.put("queuedAtMs", e.queuedAtMs)
+            arr.put(obj)
+        }
+        prefs(context).edit().putString(KEY_PENDING_EMERGENCIES, arr.toString()).apply()
     }
 
     fun recordRecoveryEvent(context: Context, reason: String) {
