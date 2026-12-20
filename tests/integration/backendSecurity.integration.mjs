@@ -351,11 +351,15 @@ async function run() {
     const ownerPushToken = `ExponentPushToken[p6c-owner-${suffix}]`;
     const cgPushToken = `ExponentPushToken[p6c-cg-${suffix}]`;
     const unrelatedPushToken = `ExponentPushToken[p6c-ownerb-${suffix}]`;
-    await admin.from('notification_devices').upsert([
-      { user_id: ownerA.id, platform: 'android', push_token: ownerPushToken, device_name: 'Owner Phone', is_active: true },
-      { user_id: pendingCg.id, platform: 'android', push_token: cgPushToken, device_name: 'Caregiver Phone', is_active: true },
-      { user_id: ownerB.id, platform: 'android', push_token: unrelatedPushToken, device_name: 'Unrelated Phone', is_active: true },
-    ]);
+    const { error: ndUpsertErr } = await admin.from('notification_devices').upsert(
+      [
+        { user_id: ownerA.id, platform: 'android', push_token: ownerPushToken, device_name: 'Owner Phone', is_active: true },
+        { user_id: pendingCg.id, platform: 'android', push_token: cgPushToken, device_name: 'Caregiver Phone', is_active: true },
+        { user_id: ownerB.id, platform: 'android', push_token: unrelatedPushToken, device_name: 'Unrelated Phone', is_active: true },
+      ],
+      { onConflict: 'user_id,push_token' }
+    );
+    assert.ifError(ndUpsertErr);
 
     const p6cEvtId = `evt-p6c-live-${suffix}`;
     const rP6cIngress = await postValidWithSecret(rotatedSecret, p6cEvtId, 321);
@@ -369,10 +373,11 @@ async function run() {
       .single();
     assert.ifError(p6cEvErr);
 
-    const { data: outboxJobs } = await admin
+    const { data: outboxJobs, error: outboxErr } = await admin
       .from('emergency_notification_outbox')
-      .select('recipient_user_id, target_push_token')
+      .select('recipient_user_id, push_token')
       .eq('emergency_event_id', p6cEvRow.id);
+    assert.ifError(outboxErr);
     const outboxRecipients = new Set((outboxJobs || []).map((j) => j.recipient_user_id));
     assert.ok(outboxRecipients.has(ownerA.id), 'Owner A receives queued remote notification job');
     assert.ok(outboxRecipients.has(pendingCg.id), 'Authorized caregiver receives queued remote notification job');
@@ -380,10 +385,11 @@ async function run() {
     assert.ok(!outboxRecipients.has(revokedCg.id), 'Revoked caregiver must never receive emergency push job');
 
     // Backdate escalation schedule deadline to qualify server-side unattended escalation claim
-    await admin
+    const { error: escUpdateErr } = await admin
       .from('emergency_escalations')
       .update({ next_escalation_at: new Date(Date.now() - 60000).toISOString() })
       .eq('emergency_event_id', p6cEvRow.id);
+    assert.ifError(escUpdateErr);
 
     const rEscRun1 = await fetch(escWorkerUrl, {
       method: 'POST',
