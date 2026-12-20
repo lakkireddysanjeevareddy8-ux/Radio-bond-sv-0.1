@@ -316,6 +316,139 @@ async function run() {
     const { error: monUnauthErr } = await ownerB.client.rpc('get_emergency_monitoring_details', { p_event_id: realEvtId });
     assert.ok(monUnauthErr, 'Owner B must be blocked from get_emergency_monitoring_details');
 
+    // Phase 6C Live Multi-User Caregiver Onboarding, Outbox Isolation, Escalation Halt & Revocation
+    const rP6cInvite = await fetch(createInviteUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerA.jwt}` },
+      body: JSON.stringify({
+        deviceId: testDeviceId,
+        email: pendingCg.email,
+        displayName: 'Phase6C Responder',
+        role: 'responder',
+      }),
+    });
+    assert.equal(rP6cInvite.status, 200, 'Owner A can invite responder caregiver for Phase 6C E2E check');
+    const jP6cInvite = await rP6cInvite.json();
+    assert.ok(jP6cInvite.invitationId);
+
+    // Caregiver accepts without Bluetooth pairing using verified email session
+    const rP6cAccept = await fetch(acceptUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pendingCg.jwt}` },
+      body: JSON.stringify({ invitationId: jP6cInvite.invitationId }),
+    });
+    assert.equal(rP6cAccept.status, 200, 'Verified caregiver accepts invitation remotely without BLE');
+
+    const { data: cgSharedList, error: cgSharedErr } = await pendingCg.client.rpc('get_my_shared_devices');
+    assert.ifError(cgSharedErr);
+    assert.equal(
+      cgSharedList.filter((d) => d.device_id === testDeviceId).length,
+      1,
+      'Accepted caregiver immediately sees shared device without owner credentials'
+    );
+
+    // Register isolated Expo push tokens for Owner A, Caregiver, and unrelated Owner B
+    const ownerPushToken = `ExponentPushToken[p6c-owner-${suffix}]`;
+    const cgPushToken = `ExponentPushToken[p6c-cg-${suffix}]`;
+    const unrelatedPushToken = `ExponentPushToken[p6c-ownerb-${suffix}]`;
+    await admin.from('notification_devices').upsert([
+      { user_id: ownerA.id, platform: 'android', push_token: ownerPushToken, device_name: 'Owner Phone', is_active: true },
+      { user_id: pendingCg.id, platform: 'android', push_token: cgPushToken, device_name: 'Caregiver Phone', is_active: true },
+      { user_id: ownerB.id, platform: 'android', push_token: unrelatedPushToken, device_name: 'Unrelated Phone', is_active: true },
+    ]);
+
+    const p6cEvtId = `evt-p6c-live-${suffix}`;
+    const rP6cIngress = await postValidWithSecret(rotatedSecret, p6cEvtId, 321);
+    assert.equal(rP6cIngress.status, 200, 'Authenticated device emergency ingress succeeds for Phase 6C E2E');
+
+    const { data: p6cEvRow, error: p6cEvErr } = await admin
+      .from('emergency_events')
+      .select('id, status, lifecycle_state')
+      .eq('device_id', testDeviceId)
+      .eq('external_event_id', p6cEvtId)
+      .single();
+    assert.ifError(p6cEvErr);
+
+    const { data: outboxJobs } = await admin
+      .from('emergency_notification_outbox')
+      .select('recipient_user_id, target_push_token')
+      .eq('emergency_event_id', p6cEvRow.id);
+    const outboxRecipients = new Set((outboxJobs || []).map((j) => j.recipient_user_id));
+    assert.ok(outboxRecipients.has(ownerA.id), 'Owner A receives queued remote notification job');
+    assert.ok(outboxRecipients.has(pendingCg.id), 'Authorized caregiver receives queued remote notification job');
+    assert.ok(!outboxRecipients.has(ownerB.id), 'Unrelated Owner B must never receive emergency push job');
+    assert.ok(!outboxRecipients.has(revokedCg.id), 'Revoked caregiver must never receive emergency push job');
+
+    // Backdate escalation schedule deadline to qualify server-side unattended escalation claim
+    await admin
+      .from('emergency_escalations')
+      .update({ next_escalation_at: new Date(Date.now() - 60000).toISOString() })
+      .eq('emergency_event_id', p6cEvRow.id);
+
+    const rEscRun1 = await fetch(escWorkerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-outbox-secret': 'wsg-ci-local-outbox-worker-secret' },
+    });
+    assert.equal(rEscRun1.status, 200);
+    const jEscRun1 = await rEscRun1.json();
+    assert.ok(jEscRun1.escalationsClaimed >= 1, 'Server escalation worker claims overdue escalation without mobile app');
+
+    // Caregiver acknowledges remotely -> synchronizes state & halts server escalation cleanly (without silencing physical siren)
+    const { data: ackRes, error: ackErr } = await pendingCg.client.rpc('acknowledge_emergency_synchronized', {
+      p_event_id: p6cEvRow.id,
+      p_action: 'responding',
+      p_actor_name: 'Phase6C Responder',
+    });
+    assert.ifError(ackErr);
+    assert.equal(ackRes.physical_alarm_silenced, false, 'Mobile acknowledgement must never silence physical gadget alarm');
+    assert.equal(ackRes.lifecycle_state, 'RESPONDING');
+
+    const { data: monOwnerSynced, error: monSyncErr } = await ownerA.client.rpc('get_emergency_monitoring_details', {
+      p_event_id: p6cEvRow.id,
+    });
+    assert.ifError(monSyncErr);
+    assert.equal(monOwnerSynced.responding_actor_name, 'Phase6C Responder');
+
+    const { data: escAfterAck } = await admin
+      .from('emergency_escalations')
+      .select('status')
+      .eq('emergency_event_id', p6cEvRow.id)
+      .single();
+    assert.equal(escAfterAck.status, 'halted_acknowledged', 'Caregiver acknowledgement must halt server escalation');
+
+    // Revoke caregiver -> subsequent emergency ingress must completely exclude revoked caregiver
+    const rRevokeActive = await fetch(`${SUPABASE_URL}/functions/v1/revoke-caregiver-access`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerA.jwt}` },
+      body: JSON.stringify({ deviceId: testDeviceId, caregiverUserId: pendingCg.id }),
+    });
+    assert.equal(rRevokeActive.status, 200, 'Owner A can revoke active caregiver cleanly');
+
+    const p6cAfterRevokeEvt = `evt-p6c-revoked-${suffix}`;
+    const rAfterRevokeIng = await postValidWithSecret(rotatedSecret, p6cAfterRevokeEvt, 322);
+    assert.equal(rAfterRevokeIng.status, 200);
+    const { data: revokedEvRow } = await admin
+      .from('emergency_events')
+      .select('id')
+      .eq('device_id', testDeviceId)
+      .eq('external_event_id', p6cAfterRevokeEvt)
+      .single();
+    const { data: jobsAfterRevoke } = await admin
+      .from('emergency_notification_outbox')
+      .select('recipient_user_id')
+      .eq('emergency_event_id', revokedEvRow.id);
+    assert.ok(
+      !(jobsAfterRevoke || []).some((j) => j.recipient_user_id === pendingCg.id),
+      'Revoked caregiver must receive zero outbox jobs on subsequent emergencies'
+    );
+
+    // Phase 6C Scheduler status RPC privilege isolation check
+    const { data: schedStatus, error: schedAdminErr } = await admin.rpc('get_staging_scheduler_status');
+    assert.ifError(schedAdminErr);
+    assert.equal(typeof schedStatus.pg_cron_installed, 'boolean');
+    const { error: schedUserErr } = await ownerB.client.rpc('get_staging_scheduler_status');
+    assert.ok(schedUserErr, 'Regular authenticated user must be denied get_staging_scheduler_status');
+
     // Performance measurement sample across 10 real ingress calls on local stack (using rotated device secret)
     const latencies = [];
     for (let i = 0; i < 10; i++) {

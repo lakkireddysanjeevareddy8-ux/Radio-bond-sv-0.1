@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(78);
+SELECT plan(80);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -685,6 +685,18 @@ INSERT INTO public.device_health (device_id, radar_status, mic_level, speaker_st
 VALUES ('WSG-PGTAP-2C', 'OK', 12, 'OK', 'CONNECTED', 'CONNECTED', 92, -55, now(), now())
 ON CONFLICT (device_id) DO UPDATE SET last_seen_at = now(), updated_at = now(), wifi_status = 'CONNECTED', radar_status = 'OK';
 
+INSERT INTO public.emergency_escalations (emergency_event_id, device_id, owner_user_id, status, delay_seconds, strategy, next_escalation_at)
+VALUES (
+  '99999999-5555-4555-8555-555555555555'::uuid,
+  'WSG-PGTAP-2C',
+  '11111111-1111-4111-8111-111111111111'::uuid,
+  'scheduled',
+  30,
+  'all',
+  now() - interval '5 seconds'
+)
+ON CONFLICT (emergency_event_id) DO UPDATE SET status = 'scheduled', next_escalation_at = now() - interval '5 seconds';
+
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
 SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
@@ -696,6 +708,12 @@ SELECT is(
   'Authorized caregiver receives live connected snapshot and updates lifecycle_state strictly via wsg_internal RPC'
 );
 
+-- 12. Phase 6C Scheduler Privilege Isolation & Escalation Halt Assertions (Assertions 79-80)
+SELECT throws_ok(
+  $$ SELECT public.get_staging_scheduler_status() $$,
+  '42501', NULL, 'Authenticated user cannot query service-only get_staging_scheduler_status()'
+);
+
 SELECT set_config('request.jwt.claim.sub', '22222222-2222-4222-8222-222222222222', true);
 SELECT set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","email":"ownerb@wsg.test","role":"authenticated"}', true);
 
@@ -705,6 +723,13 @@ SELECT throws_ok(
 );
 
 RESET ROLE;
+
+SELECT is(
+  (SELECT status FROM public.emergency_escalations WHERE emergency_event_id = '99999999-5555-4555-8555-555555555555'::uuid) || ':' ||
+  (SELECT count(*)::text FROM public.claim_due_emergency_escalations('pgtap-worker-6c', 20, 45, now()) WHERE emergency_event_id = '99999999-5555-4555-8555-555555555555'::uuid),
+  'halted_acknowledged:0',
+  'Caregiver synchronized acknowledgement halts escalation row and prevents subsequent due escalation claims'
+);
 
 SELECT * FROM finish();
 ROLLBACK;

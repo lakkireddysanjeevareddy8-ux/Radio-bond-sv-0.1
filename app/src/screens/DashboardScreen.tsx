@@ -9,6 +9,7 @@ import {
   Platform,
   ActivityIndicator,
   RefreshControl,
+  AppState,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -61,6 +62,10 @@ import { ConnectionManager } from '../services/ConnectionManager';
 import { BluetoothService } from '../services/bluetoothService';
 import { PermissionPrimerModal } from '../components/PermissionPrimerModal';
 import { BatteryOptimizationService } from '../services/BatteryOptimizationService';
+import {
+  MonitoringReadinessService,
+  MonitoringReadinessReport,
+} from '../services/MonitoringReadinessService';
 
 export const DashboardScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
@@ -109,6 +114,7 @@ export const DashboardScreen: React.FC = () => {
   const [isPullRefreshing, setIsPullRefreshing] = useState<boolean>(false);
   const isCloudConnected = cloudStatus === 'CONNECTED';
   const [isConnectionDetailsExpanded, setIsConnectionDetailsExpanded] = useState<boolean>(false);
+  const [readinessReport, setReadinessReport] = useState<MonitoringReadinessReport | null>(null);
 
   // Periodic Cloud Ingress reachability check via single source of truth in useAppStore
   useEffect(() => {
@@ -120,6 +126,28 @@ export const DashboardScreen: React.FC = () => {
       clearInterval(interval);
     };
   }, [refreshCloudConnectivity]);
+
+  // Evaluate phone notification, push token, and background monitoring readiness
+  useEffect(() => {
+    let cancelled = false;
+    const refreshReadiness = () => {
+      MonitoringReadinessService.evaluateReadiness()
+        .then((report) => {
+          if (!cancelled) setReadinessReport(report);
+        })
+        .catch(() => {});
+    };
+    refreshReadiness();
+    const interval = setInterval(refreshReadiness, 30000);
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') refreshReadiness();
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      appStateSub.remove();
+    };
+  }, [bluetoothStatus, cloudStatus, esp32CloudStatus]);
 
   const handleDashboardRefresh = async () => {
     setIsPullRefreshing(true);
@@ -239,6 +267,20 @@ export const DashboardScreen: React.FC = () => {
     ? 'Sensors: Radar OK • Mic FAULT'
     : 'Sensors: FAULT';
 
+  const notifCheck = readinessReport?.items.find((i) => i.key === 'notifications');
+  const pushTokenCheck = readinessReport?.items.find((i) => i.key === 'pushToken');
+  const bgServiceCheck = readinessReport?.items.find((i) => i.key === 'nativeService');
+  const isRemoteDeliveryAvailable = Boolean(
+    isCloudConnected &&
+    esp32CloudStatus === 'CONNECTED' &&
+    notifCheck?.ok !== false &&
+    pushTokenCheck?.ok !== false
+  );
+  const lastVerifiedGadgetTs = telemetry?.timestamp || activeDevice?.lastSeen || null;
+  const lastVerifiedGadgetLabel = lastVerifiedGadgetTs
+    ? new Date(lastVerifiedGadgetTs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : 'Never verified';
+
   let safetyStatus:
     | 'SAFE'
     | 'LIMITED_PROTECTION'
@@ -288,6 +330,17 @@ export const DashboardScreen: React.FC = () => {
     } else if (!hasFreshTelemetry && !isBleConnected) {
       safetyStatus = 'DATA_STALE';
       customExplanation = 'Sensor telemetry is stale (>30s). Re-syncing connection with gadget...';
+    } else if (notifCheck && !notifCheck.ok) {
+      safetyStatus = 'LIMITED_PROTECTION';
+      customExplanation = 'Local BLE monitoring is active, but mobile notification permission is disabled. Emergency alerts cannot interrupt this phone.';
+    } else if (pushTokenCheck && !pushTokenCheck.ok) {
+      safetyStatus = 'LIMITED_PROTECTION';
+      customExplanation = 'Local BLE monitoring is active, but remote emergency push registration is incomplete.';
+    } else if (!isCloudConnected || esp32CloudStatus !== 'CONNECTED') {
+      safetyStatus = 'LIMITED_PROTECTION';
+      customExplanation = !isCloudConnected
+        ? 'Local BLE monitoring is active. Cloud emergency backend is currently unreachable from this phone.'
+        : 'Local BLE monitoring is active. Remote gadget-to-cloud emergency delivery is unconfigured on WSG-01.';
     }
   }
 
@@ -662,6 +715,28 @@ export const DashboardScreen: React.FC = () => {
                   <Text style={styles.connDetailLabel}>ESP32 Cloud Ingress:</Text>
                   <Text style={[styles.connDetailValue, { color: esp32CloudStatus === 'CONNECTED' ? colors.safe : '#94A3B8' }]}>
                     {esp32CloudStatus === 'CONNECTED' ? 'Active Heartbeat' : 'Unconfigured'}
+                  </Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Notification Permission:</Text>
+                  <Text style={[styles.connDetailValue, { color: notifCheck?.ok ? colors.safe : colors.warning }]}>
+                    {notifCheck ? notifCheck.statusText : 'Checking...'}
+                  </Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Background Monitoring:</Text>
+                  <Text style={[styles.connDetailValue, { color: bgServiceCheck?.ok ? colors.safe : colors.warning }]}>
+                    {bgServiceCheck ? bgServiceCheck.statusText : 'Checking...'}
+                  </Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Last Gadget Comm:</Text>
+                  <Text style={styles.connDetailValue}>{lastVerifiedGadgetLabel}</Text>
+                </View>
+                <View style={styles.connDetailRow}>
+                  <Text style={styles.connDetailLabel}>Remote Emergency Push:</Text>
+                  <Text style={[styles.connDetailValue, { color: isRemoteDeliveryAvailable ? colors.safe : colors.warning }]}>
+                    {isRemoteDeliveryAvailable ? 'End-to-End Ready' : 'Degraded / Local Only'}
                   </Text>
                 </View>
               </Card>

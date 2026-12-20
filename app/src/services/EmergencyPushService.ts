@@ -316,6 +316,14 @@ class EmergencyPushServiceClass {
       }
 
       if (token) {
+        // Deactivate stale cached token cleanly when FCM/Expo rotates installation token
+        try {
+          const { storage } = require('../utils/storage');
+          const previousCached = (await storage.getJSON('wsg_current_expo_push_token', null)) as { token?: string } | null;
+          if (previousCached?.token && previousCached.token !== token) {
+            await this.unregisterInvalidOrExpiredToken(previousCached.token, 'token_rotated');
+          }
+        } catch {}
         await this.saveCurrentInstallationToken(token);
         this.startPushTokenRefreshListener(deviceId);
       }
@@ -480,6 +488,51 @@ class EmergencyPushServiceClass {
     } catch (err) {
       console.warn('[EmergencyPushService] deactivateCurrentInstallationToken error:', err);
       return { success: false };
+    }
+  }
+
+  /**
+   * Deactivate a stale, rotated, or provider-rejected (e.g., DeviceNotRegistered) push token
+   * in Supabase so dead tokens are never repeatedly targeted on subsequent emergencies.
+   */
+  public async unregisterInvalidOrExpiredToken(
+    token: string,
+    reason: string = 'DeviceNotRegistered'
+  ): Promise<{ success: boolean; deactivatedCount: number }> {
+    if (!token || typeof token !== 'string') {
+      return { success: false, deactivatedCount: 0 };
+    }
+    try {
+      let deactivatedCount = 0;
+      const { supabase } = require('./supabaseClient');
+      if (typeof (supabase as any).rpc === 'function') {
+        const { data, error } = await (supabase as any).rpc('deactivate_user_push_token', {
+          p_push_token: token,
+        });
+        if (!error && data?.success) {
+          deactivatedCount =
+            Number(data.deactivated_notification_devices || 0) +
+            Number(data.deactivated_device_push_tokens || 0);
+        }
+      }
+
+      try {
+        const { storage } = require('../utils/storage');
+        const cached = (await storage.getJSON('wsg_current_expo_push_token', null)) as { token?: string } | null;
+        if (cached?.token === token) {
+          await storage.removeItem('wsg_current_expo_push_token');
+        }
+      } catch {}
+
+      logger.info('EMERGENCY', 'Deactivated invalid/expired push token', {
+        reason,
+        tokenPrefix: `${token.slice(0, 18)}...`,
+        deactivatedCount,
+      });
+      return { success: true, deactivatedCount };
+    } catch (err) {
+      console.warn('[EmergencyPushService] unregisterInvalidOrExpiredToken error:', err);
+      return { success: false, deactivatedCount: 0 };
     }
   }
 
