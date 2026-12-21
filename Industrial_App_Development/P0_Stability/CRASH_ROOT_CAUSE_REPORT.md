@@ -8,8 +8,11 @@
 
 **Important Qualification Disclosure:**
 - **Physical ADB Device Status:** Running `adb devices -l` on the workstation reported `List of devices attached` (zero connected devices/emulators).
-- Because no physical phone is attached over USB/ADB in this session, **live Logcat stack traces, exact handset OS build number, and the installed APK build commit on the affected phone could NOT be pulled from hardware yet.** Live crash reproduction on the handset remains **BLOCKED — Physical USB ADB Connection Required**.
-- However, deep static inspection of the native Kotlin modules, Expo config plugins, React Native runtime initialization, state hydration, and critical UI components identified **multiple genuine fatal Android OS and runtime crash vectors** directly matching the Android OS `"App closed because this app has a bug."` failure signature, all of which have now been hardened in code ahead of physical verification.
+- Because no physical phone is attached over USB/ADB in this session, **live Logcat stack traces, exact handset OS build number, and live on-device reproduction could NOT be executed yet.** Live crash reproduction on the handset remains **BLOCKED — Physical USB ADB Connection Required**.
+- **Local `installed-wsg.apk` Artifact Inspected:** Forensics on `app/installed-wsg.apk` (97,650,109 bytes, modified `2026-12-07 16:50:26`, `package="com.sanjuamazing.app"`, `versionName="1.0.1"`) and its extracted `app/installed-wsg/` contents show:
+  - `classes.dex`–`classes4.dex` do **not** yet include `WSGConnectedDeviceService`, `EmergencyAlertActivity`, or the Phase 9 JS bundle (`startupRecovery` / `LIMITED_PROTECTION` are absent in `assets/index.android.bundle`).
+  - `AndroidManifest.xml` includes `FirebaseInitProvider` and `ExpoFirebaseMessagingService` (via `expo-notifications`), while `google-services.json` is absent — explaining why `Default FirebaseApp is not initialized` occurs on token acquisition.
+  - Meanwhile, deep static inspection of the current `phase-9-commercial-ui-ux` native Kotlin modules, Expo config plugins, React Native runtime initialization, state hydration, and critical UI components identified **multiple genuine fatal Android OS and runtime crash vectors** in the current codebase that would trigger Android's `"App closed because this app has a bug."` dialog, all of which have now been hardened in commit `80d3ff4`.
 
 ---
 

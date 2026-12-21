@@ -190,6 +190,7 @@ jobs:
           # Verify embedded Hermes JS bundle & audio siren resources
           unzip -l "$APK" | tee ci-logs/apk-contents.txt
           grep -q "assets/index.android.bundle" ci-logs/apk-contents.txt
+          unzip -p "$APK" "assets/index.android.bundle" | grep -aq "beginStartupAttempt"
           grep -q "res/raw/wsg_siren.wav" ci-logs/apk-contents.txt
           grep -q "res/raw/emergency_siren.wav" ci-logs/apk-contents.txt
 
