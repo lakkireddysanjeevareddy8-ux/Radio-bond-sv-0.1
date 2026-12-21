@@ -46,7 +46,11 @@ class MonitoringReadinessServiceClass {
       btPerm = await PermissionService.checkBluetoothPermission();
     } catch {}
 
-    let pushSummary = { permissionStatus: 'undetermined', hasExpoToken: false, registeredTokenPrefix: null as string | null };
+    let pushSummary: import('./EmergencyPushService').PushReadinessSummary = {
+      permissionStatus: 'undetermined',
+      hasExpoToken: false,
+      registeredTokenPrefix: null,
+    };
     try {
       pushSummary = await EmergencyPushService.getPushReadinessSummary();
     } catch {}
@@ -184,8 +188,13 @@ class MonitoringReadinessServiceClass {
         ok: pushSummary.hasExpoToken,
         statusText: pushSummary.hasExpoToken
           ? `REGISTERED (${pushSummary.registeredTokenPrefix || 'Expo'})`
+          : pushSummary.diagnosticCode === 'FIREBASE_CONFIG_MISSING'
+          ? 'UNREGISTERED (Firebase google-services.json missing)'
           : 'MISSING / UNREGISTERED',
-        remediation: pushSummary.hasExpoToken ? undefined : 'Sign in and re-register push notifications with network connectivity.',
+        remediation: pushSummary.hasExpoToken
+          ? undefined
+          : pushSummary.diagnosticMessage ||
+            'Configure Firebase Android google-services.json + FCM v1 credentials and sign in to register push notifications.',
       },
       {
         key: 'internet',

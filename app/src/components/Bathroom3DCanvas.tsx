@@ -130,22 +130,32 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
       return;
     }
 
+    let isMounted = true;
     const cycleDuration = 2200; // 2.2 seconds per sweep cycle
     let startTimestamp: number | null = null;
+    let lastPaintTimestamp = 0;
+    // Throttle full SVG 3D re-renders (~15fps on mobile) to prevent UI thread saturation / ANRs
+    const minFrameIntervalMs = Platform.OS === 'web' ? 33 : 66;
 
     const loop = (timestamp: number) => {
+      if (!isMounted) return;
       if (!startTimestamp) startTimestamp = timestamp;
-      const elapsed = timestamp - startTimestamp;
-      const phase = (elapsed % cycleDuration) / cycleDuration;
-      setPulsePhase(phase);
+      if (timestamp - lastPaintTimestamp >= minFrameIntervalMs) {
+        lastPaintTimestamp = timestamp;
+        const elapsed = timestamp - startTimestamp;
+        const phase = (elapsed % cycleDuration) / cycleDuration;
+        setPulsePhase(phase);
+      }
       pulseAnimRef.current = requestAnimationFrame(loop);
     };
 
     pulseAnimRef.current = requestAnimationFrame(loop);
 
     return () => {
+      isMounted = false;
       if (pulseAnimRef.current) {
         cancelAnimationFrame(pulseAnimRef.current);
+        pulseAnimRef.current = null;
       }
     };
   }, [radarVisible]);

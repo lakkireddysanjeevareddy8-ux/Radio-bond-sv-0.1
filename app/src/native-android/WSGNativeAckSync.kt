@@ -44,7 +44,12 @@ object WSGNativeAckSync {
     ) {
         val appContext = context.applicationContext
         executor.execute {
-            val result = submitOrQueueBlocking(appContext, eventId, deviceId, action)
+            val result = try {
+                submitOrQueueBlocking(appContext, eventId, deviceId, action)
+            } catch (e: Exception) {
+                Log.e(TAG, "Unexpected async ack error: ${e.message}", e)
+                AckResult("PENDING_SYNC", "Queued locally after unexpected sync error")
+            }
             onComplete?.invoke(result)
         }
     }
@@ -137,7 +142,12 @@ object WSGNativeAckSync {
     fun flushPendingAsync(context: Context, onFinished: ((Int, Int) -> Unit)? = null) {
         val appContext = context.applicationContext
         executor.execute {
-            val (synced, remaining) = flushPendingBlocking(appContext)
+            val (synced, remaining) = try {
+                flushPendingBlocking(appContext)
+            } catch (e: Exception) {
+                Log.e(TAG, "Unexpected flushPending error: ${e.message}", e)
+                0 to 0
+            }
             onFinished?.invoke(synced, remaining)
         }
     }

@@ -104,6 +104,11 @@ class WSGConnectedDeviceService : Service() {
         }
 
         fun startService(context: Context, deviceName: String, statusText: String) {
+            if (!hasConnectedDeviceRuntimePermissions(context)) {
+                Log.w(TAG, "startService skipped: connectedDevice runtime permission not granted")
+                WSGNativeConfigStore.updateNativeBleTelemetry(context, "PERMISSION_DENIED", "Missing Bluetooth runtime permission")
+                return
+            }
             val intent = Intent(context, WSGConnectedDeviceService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_DEVICE_NAME, deviceName)
@@ -114,6 +119,9 @@ class WSGConnectedDeviceService : Service() {
         }
 
         fun updateService(context: Context, deviceName: String, statusText: String, isConnected: Boolean) {
+            if (!isServiceRunning() && !hasConnectedDeviceRuntimePermissions(context)) {
+                return
+            }
             val intent = Intent(context, WSGConnectedDeviceService::class.java).apply {
                 action = ACTION_UPDATE
                 putExtra(EXTRA_DEVICE_NAME, deviceName)
@@ -125,7 +133,8 @@ class WSGConnectedDeviceService : Service() {
 
         fun setJsBleHandover(context: Context, jsBleActive: Boolean) {
             WSGNativeConfigStore.setJsBleActive(context, jsBleActive)
-            if (!isServiceRunning() && !WSGNativeConfigStore.getMonitoringConfig(context).armedEnabled) {
+            val cfg = WSGNativeConfigStore.getMonitoringConfig(context)
+            if (!isServiceRunning() && (!cfg.armedEnabled || !hasConnectedDeviceRuntimePermissions(context))) {
                 return
             }
             val intent = Intent(context, WSGConnectedDeviceService::class.java).apply {
@@ -168,16 +177,43 @@ class WSGConnectedDeviceService : Service() {
             trigger: String,
             isTest: Boolean
         ) {
-            val intent = Intent(context, WSGConnectedDeviceService::class.java).apply {
-                action = ACTION_TRIGGER_EMERGENCY
-                putExtra(EXTRA_EVENT_ID, eventId)
-                putExtra(EXTRA_DEVICE_NAME, deviceName)
-                putExtra(EXTRA_DEVICE_ID, deviceId)
-                putExtra(EXTRA_LOCATION, location)
-                putExtra(EXTRA_TRIGGER, trigger)
-                putExtra(EXTRA_IS_TEST, isTest)
+            // Post high-importance emergency notification & alarm directly without requiring
+            // connectedDevice foreground service eligibility so cloud/caregiver phones never crash.
+            if (hasConnectedDeviceRuntimePermissions(context)) {
+                val intent = Intent(context, WSGConnectedDeviceService::class.java).apply {
+                    action = ACTION_TRIGGER_EMERGENCY
+                    putExtra(EXTRA_EVENT_ID, eventId)
+                    putExtra(EXTRA_DEVICE_NAME, deviceName)
+                    putExtra(EXTRA_DEVICE_ID, deviceId)
+                    putExtra(EXTRA_LOCATION, location)
+                    putExtra(EXTRA_TRIGGER, trigger)
+                    putExtra(EXTRA_IS_TEST, isTest)
+                }
+                if (dispatchServiceIntent(context, intent, requireForeground = !isServiceRunning())) {
+                    return
+                }
             }
-            dispatchServiceIntent(context, intent, requireForeground = true)
+
+            // Direct safe emergency presentation path when BLE permission or FGS start is unavailable
+            val appCtx = context.applicationContext
+            ensureChannelsSafe(appCtx)
+            if (WSGNativeConfigStore.isEventProcessedOrClosed(appCtx, eventId)) {
+                return
+            }
+            WSGNativeConfigStore.markEventProcessed(appCtx, eventId)
+            WSGForegroundServiceModule.emitEventToJs(
+                "wsgNativeEmergencyReceived",
+                mapOf(
+                    "eventId" to eventId,
+                    "deviceId" to deviceId,
+                    "deviceName" to deviceName,
+                    "location" to location,
+                    "trigger" to trigger,
+                    "isTest" to isTest,
+                    "source" to "native_direct_fallback"
+                )
+            )
+            dispatchCompliantEmergencyNotification(appCtx, eventId, deviceName, deviceId, location, trigger, isTest)
         }
 
         fun recoverMonitoring(context: Context, reason: String) {
@@ -199,15 +235,172 @@ class WSGConnectedDeviceService : Service() {
             dispatchServiceIntent(context, intent, requireForeground = true)
         }
 
-        private fun dispatchServiceIntent(context: Context, intent: Intent, requireForeground: Boolean) {
-            try {
+        private fun dispatchServiceIntent(context: Context, intent: Intent, requireForeground: Boolean): Boolean {
+            if (requireForeground && !hasConnectedDeviceRuntimePermissions(context)) {
+                Log.w(TAG, "Skipped FGS start for ${intent.action}: runtime BLUETOOTH/LOCATION permission missing")
+                WSGNativeConfigStore.updateNativeBleTelemetry(context, "PERMISSION_DENIED", "Missing connectedDevice runtime permission")
+                return false
+            }
+            return try {
                 if (requireForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
                     context.startService(intent)
                 }
+                true
             } catch (e: Exception) {
                 Log.w(TAG, "Service dispatch skipped/restricted (${e.javaClass.simpleName}): ${e.message}")
+                WSGNativeConfigStore.updateNativeBleTelemetry(context, "FGS_RESTRICTED", e.message)
+                false
+            }
+        }
+
+        fun ensureChannelsSafe(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            try {
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                val monitoringChannel = NotificationChannel(
+                    MONITORING_CHANNEL_ID,
+                    "Safety Guardian Background Service",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Maintains persistent Bluetooth connection to WSG-01 safety device"
+                    setShowBadge(false)
+                    enableLights(false)
+                    enableVibration(false)
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                }
+                manager.createNotificationChannel(monitoringChannel)
+
+                val audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+
+                val emergencyChannel = NotificationChannel(
+                    EMERGENCY_CHANNEL_ID,
+                    "Emergency Alerts (Life Safety)",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Urgent washroom fall and life-safety alerts requiring immediate attention"
+                    setShowBadge(true)
+                    enableLights(true)
+                    lightColor = android.graphics.Color.RED
+                    enableVibration(true)
+                    vibrationPattern = WSGAlarmPlayer.urgentVibrationPattern
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setBypassDnd(true)
+                    val rawResId = context.resources.getIdentifier("wsg_siren", "raw", context.packageName).takeIf { it != 0 }
+                        ?: context.resources.getIdentifier("emergency_siren", "raw", context.packageName)
+                    if (rawResId != 0) {
+                        val soundUri = Uri.parse("android.resource://${context.packageName}/$rawResId")
+                        setSound(soundUri, audioAttributes)
+                    }
+                }
+                manager.createNotificationChannel(emergencyChannel)
+            } catch (e: Exception) {
+                Log.w(TAG, "createChannels failed safely: ${e.message}")
+            }
+        }
+
+        fun dispatchCompliantEmergencyNotification(
+            context: Context,
+            eventId: String,
+            deviceName: String,
+            deviceId: String,
+            location: String,
+            trigger: String,
+            isTest: Boolean
+        ) {
+            try {
+                ensureChannelsSafe(context)
+                val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+                val alertPrefs = WSGNativeConfigStore.getAlertPreferences(context)
+                val notifId = notificationIdForEvent(eventId)
+                val displayLocation = if (alertPrefs.lockScreenHideLocation) "Protected Washroom" else location
+
+                val fullScreenIntent = EmergencyAlertActivity.createIntent(
+                    context,
+                    eventId,
+                    deviceName,
+                    deviceId,
+                    location,
+                    trigger,
+                    System.currentTimeMillis(),
+                    isTest
+                )
+                val fullScreenPendingIntent = PendingIntent.getActivity(
+                    context,
+                    notifId,
+                    fullScreenIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val ackIntent = Intent(context, WSGNotificationActionReceiver::class.java).apply {
+                    action = WSGNotificationActionReceiver.ACTION_ACKNOWLEDGE
+                    putExtra(WSGNotificationActionReceiver.EXTRA_EVENT_ID, eventId)
+                    putExtra(WSGNotificationActionReceiver.EXTRA_DEVICE_ID, deviceId)
+                    putExtra(WSGNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                }
+                val ackPendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    notifId + 10_000,
+                    ackIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val silenceIntent = Intent(context, WSGNotificationActionReceiver::class.java).apply {
+                    action = WSGNotificationActionReceiver.ACTION_SILENCE_LOCAL
+                    putExtra(WSGNotificationActionReceiver.EXTRA_EVENT_ID, eventId)
+                    putExtra(WSGNotificationActionReceiver.EXTRA_DEVICE_ID, deviceId)
+                    putExtra(WSGNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
+                }
+                val silencePendingIntent = PendingIntent.getBroadcast(
+                    context,
+                    notifId + 20_000,
+                    silenceIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val title = if (isTest) "TEST EMERGENCY: $deviceName" else "CRITICAL EMERGENCY: $deviceName"
+                val body = "$trigger reported at $displayLocation. Immediate check recommended."
+
+                val builder = NotificationCompat.Builder(context, EMERGENCY_CHANNEL_ID)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                    .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setCategory(NotificationCompat.CATEGORY_ALARM)
+                    .setVisibility(
+                        if (alertPrefs.lockScreenHideLocation) NotificationCompat.VISIBILITY_PRIVATE
+                        else NotificationCompat.VISIBILITY_PUBLIC
+                    )
+                    .setAutoCancel(false)
+                    .setOngoing(true)
+                    .setContentIntent(fullScreenPendingIntent)
+                    .addAction(android.R.drawable.ic_menu_view, "VIEW EMERGENCY", fullScreenPendingIntent)
+                    .addAction(android.R.drawable.ic_menu_send, "ACKNOWLEDGE", ackPendingIntent)
+                    .addAction(android.R.drawable.ic_lock_silent_mode, "SILENCE PHONE", silencePendingIntent)
+
+                val canUseFullScreen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    try {
+                        manager.canUseFullScreenIntent()
+                    } catch (_: Exception) {
+                        false
+                    }
+                } else {
+                    true
+                }
+
+                if (alertPrefs.fullScreenEnabled && canUseFullScreen) {
+                    builder.setFullScreenIntent(fullScreenPendingIntent, true)
+                }
+
+                WSGAlarmPlayer.playEmergencyAlarm(context, eventId)
+                manager.notify(notifId, builder.build())
+            } catch (e: Exception) {
+                Log.e(TAG, "dispatchCompliantEmergencyNotification error: ${e.message}", e)
             }
         }
     }
@@ -247,7 +440,7 @@ class WSGConnectedDeviceService : Service() {
             }
             ACTION_TRIGGER_EMERGENCY -> {
                 val cfg = WSGNativeConfigStore.getMonitoringConfig(this)
-                ensureForegroundStarted(cfg.deviceName, "Emergency alert active", true)
+                val fgStarted = ensureForegroundStarted(cfg.deviceName, "Emergency alert active", true)
                 val eventId = intent.getStringExtra(EXTRA_EVENT_ID) ?: "EVT-${System.currentTimeMillis()}"
                 val deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: cfg.deviceName
                 val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID) ?: (cfg.deviceId ?: "WSG-01")
@@ -256,11 +449,16 @@ class WSGConnectedDeviceService : Service() {
                 val isTest = intent.getBooleanExtra(EXTRA_IS_TEST, false)
 
                 dispatchEmergencyAlertIfFresh(eventId, deviceName, deviceId, location, trigger, isTest, "native_trigger")
+                if (!fgStarted) {
+                    return START_NOT_STICKY
+                }
             }
             ACTION_JS_BLE_HANDOVER -> {
                 val jsActive = intent.getBooleanExtra(EXTRA_JS_BLE_ACTIVE, false)
                 val cfg = WSGNativeConfigStore.getMonitoringConfig(this)
-                ensureForegroundStarted(cfg.deviceName, if (jsActive) "Foreground JS BLE active" else "Background Guardian BLE monitoring", true)
+                if (!ensureForegroundStarted(cfg.deviceName, if (jsActive) "Foreground JS BLE active" else "Background Guardian BLE monitoring", true)) {
+                    return START_NOT_STICKY
+                }
                 if (jsActive) {
                     cancelReconnect()
                     closeNativeGatt("Handed BLE link to React Native ConnectionManager")
@@ -271,7 +469,9 @@ class WSGConnectedDeviceService : Service() {
             ACTION_RECOVER_MONITORING -> {
                 val cfg = WSGNativeConfigStore.getMonitoringConfig(this)
                 val reason = intent.getStringExtra(EXTRA_RECOVERY_REASON) ?: "process_restore"
-                ensureForegroundStarted(cfg.deviceName, "Restoring background BLE monitoring ($reason)...", false)
+                if (!ensureForegroundStarted(cfg.deviceName, "Restoring background BLE monitoring ($reason)...", false)) {
+                    return START_NOT_STICKY
+                }
                 WSGNativeAckSync.flushPendingAsync(this)
                 if (cfg.armedEnabled && !cfg.jsBleActive) {
                     scheduleNativeConnectIfEligible(300L, reason)
@@ -282,7 +482,9 @@ class WSGConnectedDeviceService : Service() {
                 val deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: cfg.deviceName
                 val statusText = intent.getStringExtra(EXTRA_STATUS_TEXT) ?: "24/7 safety monitoring active"
                 val isConnected = intent.getBooleanExtra(EXTRA_IS_CONNECTED, true)
-                ensureForegroundStarted(deviceName, statusText, isConnected)
+                if (!ensureForegroundStarted(deviceName, statusText, isConnected)) {
+                    return START_NOT_STICKY
+                }
 
                 if (cfg.armedEnabled && !cfg.jsBleActive) {
                     scheduleNativeConnectIfEligible(500L, "Service started without active JS BLE")
@@ -292,7 +494,7 @@ class WSGConnectedDeviceService : Service() {
                 // System restarted STICKY service after OS low-memory / process kill (null intent)
                 val cfg = WSGNativeConfigStore.getMonitoringConfig(this)
                 val auth = WSGNativeConfigStore.getAuthConfig(this)
-                if (!cfg.armedEnabled || auth.userId.isNullOrBlank()) {
+                if (!cfg.armedEnabled || auth.userId.isNullOrBlank() || !hasConnectedDeviceRuntimePermissions(this)) {
                     stopForegroundCompat()
                     running.set(false)
                     stopSelf()
@@ -300,7 +502,9 @@ class WSGConnectedDeviceService : Service() {
                 }
                 WSGNativeConfigStore.recordRecoveryEvent(this, "sticky_os_restart")
                 WSGNativeConfigStore.setJsBleActive(this, false)
-                ensureForegroundStarted(cfg.deviceName, "Background monitoring restored after process termination", false)
+                if (!ensureForegroundStarted(cfg.deviceName, "Background monitoring restored after process termination", false)) {
+                    return START_NOT_STICKY
+                }
                 WSGNativeAckSync.flushPendingAsync(this)
                 scheduleNativeConnectIfEligible(500L, "OS START_STICKY restart")
             }
@@ -327,9 +531,9 @@ class WSGConnectedDeviceService : Service() {
         super.onDestroy()
     }
 
-    private fun ensureForegroundStarted(deviceName: String, statusText: String, isConnected: Boolean) {
+    private fun ensureForegroundStarted(deviceName: String, statusText: String, isConnected: Boolean): Boolean {
         val notification = buildMonitoringNotification(deviceName, statusText, isConnected)
-        try {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 if (hasConnectedDeviceRuntimePermissions(this)) {
                     startForeground(
@@ -337,27 +541,50 @@ class WSGConnectedDeviceService : Service() {
                         notification,
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
                     )
+                    running.set(true)
+                    true
                 } else {
-                    Log.w(TAG, "connectedDevice FGS skipped: runtime BLUETOOTH/LOCATION permission missing")
+                    Log.w(TAG, "connectedDevice FGS stopped cleanly: runtime BLUETOOTH/LOCATION permission missing")
                     WSGNativeConfigStore.updateNativeBleTelemetry(this, "PERMISSION_DENIED", "Missing connectedDevice runtime permission")
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                    nm?.notify(NOTIFICATION_ID, notification)
+                    stopForegroundCompat()
+                    running.set(false)
+                    stopSelf()
+                    emitStatusUpdate("PERMISSION_DENIED", false)
+                    false
                 }
             } else {
                 startForeground(NOTIFICATION_ID, notification)
+                running.set(true)
+                true
             }
         } catch (se: SecurityException) {
             Log.e(TAG, "SecurityException starting connectedDevice foreground service: ${se.message}")
             WSGNativeConfigStore.updateNativeBleTelemetry(this, "PERMISSION_DENIED", se.message)
+            stopForegroundCompat()
+            running.set(false)
+            stopSelf()
+            emitStatusUpdate("PERMISSION_DENIED", false)
+            false
+        } catch (e: Exception) {
+            Log.e(TAG, "Exception starting foreground service (${e.javaClass.simpleName}): ${e.message}")
+            WSGNativeConfigStore.updateNativeBleTelemetry(context = this, bleState = "FGS_ERROR", error = e.message)
+            stopForegroundCompat()
+            running.set(false)
+            stopSelf()
+            emitStatusUpdate("FGS_ERROR", false)
+            false
         }
     }
 
     private fun stopForegroundCompat() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-        } else {
-            @Suppress("DEPRECATION")
-            stopForeground(true)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -423,10 +650,15 @@ class WSGConnectedDeviceService : Service() {
             emitStatusUpdate("CONNECTING", false)
             Log.i(TAG, "Connecting native GATT ($reason) epoch=$myEpoch addr=${targetAddress.takeLast(5)}")
 
-            activeGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                remoteDevice.connectGatt(this, false, createGattCallback(myEpoch), BluetoothDevice.TRANSPORT_LE)
-            } else {
-                remoteDevice.connectGatt(this, false, createGattCallback(myEpoch))
+            activeGatt = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    remoteDevice.connectGatt(this, false, createGattCallback(myEpoch), BluetoothDevice.TRANSPORT_LE)
+                } else {
+                    remoteDevice.connectGatt(this, false, createGattCallback(myEpoch))
+                }
+            } catch (e: Exception) {
+                WSGNativeConfigStore.updateNativeBleTelemetry(this, "GATT_CONNECT_ERROR", e.message)
+                null
             }
         }
     }
@@ -468,7 +700,10 @@ class WSGConnectedDeviceService : Service() {
                     try {
                         gatt.requestMtu(247)
                     } catch (_: Exception) {
-                        gatt.discoverServices()
+                        try {
+                            gatt.discoverServices()
+                        } catch (_: Exception) {
+                        }
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                     synchronized(connectLock) {
@@ -493,22 +728,31 @@ class WSGConnectedDeviceService : Service() {
             @SuppressLint("MissingPermission")
             override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
                 if (epoch != gattEpoch.get()) return
-                gatt.discoverServices()
+                try {
+                    gatt.discoverServices()
+                } catch (_: Exception) {
+                }
             }
 
             @SuppressLint("MissingPermission")
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
                 if (epoch != gattEpoch.get() || status != BluetoothGatt.GATT_SUCCESS) return
-                val svc = gatt.getService(WSG_SERVICE_UUID) ?: return
-                pendingDescriptorQueue.clear()
-                svc.getCharacteristic(CHAR_EVENT_LOG_UUID)?.let { pendingDescriptorQueue.add(it) }
-                svc.getCharacteristic(CHAR_STATUS_UUID)?.let { pendingDescriptorQueue.add(it) }
-                subscribeNextCharacteristic(gatt)
+                try {
+                    val svc = gatt.getService(WSG_SERVICE_UUID) ?: return
+                    pendingDescriptorQueue.clear()
+                    svc.getCharacteristic(CHAR_EVENT_LOG_UUID)?.let { pendingDescriptorQueue.add(it) }
+                    svc.getCharacteristic(CHAR_STATUS_UUID)?.let { pendingDescriptorQueue.add(it) }
+                    subscribeNextCharacteristic(gatt)
+                } catch (_: Exception) {
+                }
             }
 
             override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
                 if (epoch != gattEpoch.get()) return
-                subscribeNextCharacteristic(gatt)
+                try {
+                    subscribeNextCharacteristic(gatt)
+                } catch (_: Exception) {
+                }
             }
 
             override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
@@ -527,19 +771,23 @@ class WSGConnectedDeviceService : Service() {
 
     @SuppressLint("MissingPermission")
     private fun subscribeNextCharacteristic(gatt: BluetoothGatt) {
-        val nextChar = pendingDescriptorQueue.removeFirstOrNull() ?: return
-        gatt.setCharacteristicNotification(nextChar, true)
-        val cccd = nextChar.getDescriptor(CCCD_UUID) ?: run {
-            subscribeNextCharacteristic(gatt)
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-        } else {
-            @Suppress("DEPRECATION")
-            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            @Suppress("DEPRECATION")
-            gatt.writeDescriptor(cccd)
+        try {
+            val nextChar = pendingDescriptorQueue.removeFirstOrNull() ?: return
+            gatt.setCharacteristicNotification(nextChar, true)
+            val cccd = nextChar.getDescriptor(CCCD_UUID) ?: run {
+                subscribeNextCharacteristic(gatt)
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+            } else {
+                @Suppress("DEPRECATION")
+                cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                @Suppress("DEPRECATION")
+                gatt.writeDescriptor(cccd)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "subscribeNextCharacteristic error safely ignored: ${e.message}")
         }
     }
 
@@ -650,105 +898,16 @@ class WSGConnectedDeviceService : Service() {
             )
         )
 
-        dispatchCompliantEmergencyNotification(eventId, deviceName, deviceId, location, trigger, isTest)
-    }
-
-    private fun dispatchCompliantEmergencyNotification(
-        eventId: String,
-        deviceName: String,
-        deviceId: String,
-        location: String,
-        trigger: String,
-        isTest: Boolean
-    ) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val alertPrefs = WSGNativeConfigStore.getAlertPreferences(this)
-        val notifId = notificationIdForEvent(eventId)
-        val displayLocation = if (alertPrefs.lockScreenHideLocation) "Protected Washroom" else location
-
-        val fullScreenIntent = EmergencyAlertActivity.createIntent(
-            this,
-            eventId,
-            deviceName,
-            deviceId,
-            location,
-            trigger,
-            System.currentTimeMillis(),
-            isTest
-        )
-        val fullScreenPendingIntent = PendingIntent.getActivity(
-            this,
-            notifId,
-            fullScreenIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val ackIntent = Intent(this, WSGNotificationActionReceiver::class.java).apply {
-            action = WSGNotificationActionReceiver.ACTION_ACKNOWLEDGE
-            putExtra(WSGNotificationActionReceiver.EXTRA_EVENT_ID, eventId)
-            putExtra(WSGNotificationActionReceiver.EXTRA_DEVICE_ID, deviceId)
-            putExtra(WSGNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
-        }
-        val ackPendingIntent = PendingIntent.getBroadcast(
-            this,
-            notifId + 10_000,
-            ackIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val silenceIntent = Intent(this, WSGNotificationActionReceiver::class.java).apply {
-            action = WSGNotificationActionReceiver.ACTION_SILENCE_LOCAL
-            putExtra(WSGNotificationActionReceiver.EXTRA_EVENT_ID, eventId)
-            putExtra(WSGNotificationActionReceiver.EXTRA_DEVICE_ID, deviceId)
-            putExtra(WSGNotificationActionReceiver.EXTRA_NOTIFICATION_ID, notifId)
-        }
-        val silencePendingIntent = PendingIntent.getBroadcast(
-            this,
-            notifId + 20_000,
-            silenceIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val title = if (isTest) "TEST EMERGENCY: $deviceName" else "CRITICAL EMERGENCY: $deviceName"
-        val body = "$trigger reported at $displayLocation. Immediate check recommended."
-
-        val builder = NotificationCompat.Builder(this, EMERGENCY_CHANNEL_ID)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setVisibility(
-                if (alertPrefs.lockScreenHideLocation) NotificationCompat.VISIBILITY_PRIVATE
-                else NotificationCompat.VISIBILITY_PUBLIC
-            )
-            .setAutoCancel(false)
-            .setOngoing(true)
-            .setContentIntent(fullScreenPendingIntent)
-            .addAction(android.R.drawable.ic_menu_view, "VIEW EMERGENCY", fullScreenPendingIntent)
-            .addAction(android.R.drawable.ic_menu_send, "ACKNOWLEDGE", ackPendingIntent)
-            .addAction(android.R.drawable.ic_lock_silent_mode, "SILENCE PHONE", silencePendingIntent)
-
-        val canUseFullScreen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            manager.canUseFullScreenIntent()
-        } else {
-            true
-        }
-
-        if (alertPrefs.fullScreenEnabled && canUseFullScreen) {
-            builder.setFullScreenIntent(fullScreenPendingIntent, true)
-        }
-
-        // Start native USAGE_ALARM playback directly without bypassing OS settings
-        WSGAlarmPlayer.playEmergencyAlarm(this, eventId)
-
-        manager.notify(notifId, builder.build())
+        dispatchCompliantEmergencyNotification(this, eventId, deviceName, deviceId, location, trigger, isTest)
     }
 
     private fun updateMonitoringNotificationUnsafe(deviceName: String, statusText: String, isConnected: Boolean) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        nm.notify(NOTIFICATION_ID, buildMonitoringNotification(deviceName, statusText, isConnected))
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            nm.notify(NOTIFICATION_ID, buildMonitoringNotification(deviceName, statusText, isConnected))
+        } catch (e: Exception) {
+            Log.w(TAG, "updateMonitoringNotificationUnsafe failed safely: ${e.message}")
+        }
     }
 
     private fun emitStatusUpdate(state: String, isConnected: Boolean) {
@@ -759,71 +918,34 @@ class WSGConnectedDeviceService : Service() {
     }
 
     private fun createChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-            val monitoringChannel = NotificationChannel(
-                MONITORING_CHANNEL_ID,
-                "Safety Guardian Background Service",
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = "Maintains persistent Bluetooth connection to WSG-01 safety device"
-                setShowBadge(false)
-                enableLights(false)
-                enableVibration(false)
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            }
-            manager.createNotificationChannel(monitoringChannel)
-
-            val audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-
-            val emergencyChannel = NotificationChannel(
-                EMERGENCY_CHANNEL_ID,
-                "Emergency Alerts (Life Safety)",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Urgent washroom fall and life-safety alerts requiring immediate attention"
-                setShowBadge(true)
-                enableLights(true)
-                lightColor = android.graphics.Color.RED
-                enableVibration(true)
-                vibrationPattern = WSGAlarmPlayer.urgentVibrationPattern
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setBypassDnd(true)
-                val rawResId = resources.getIdentifier("wsg_siren", "raw", packageName).takeIf { it != 0 }
-                    ?: resources.getIdentifier("emergency_siren", "raw", packageName)
-                if (rawResId != 0) {
-                    val soundUri = Uri.parse("android.resource://$packageName/$rawResId")
-                    setSound(soundUri, audioAttributes)
-                }
-            }
-            manager.createNotificationChannel(emergencyChannel)
-        }
+        ensureChannelsSafe(this)
     }
 
     private fun buildMonitoringNotification(deviceName: String, statusText: String, isConnected: Boolean): Notification {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-        val pendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pendingIntent = launchIntent?.let {
+            PendingIntent.getActivity(
+                this,
+                0,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
 
         val title = if (isConnected) "Washroom Safety Active" else "Washroom Safety Guardian"
 
-        return NotificationCompat.Builder(this, MONITORING_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, MONITORING_CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentIntent(pendingIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .build()
+
+        if (pendingIntent != null) {
+            builder.setContentIntent(pendingIntent)
+        }
+        return builder.build()
     }
 }

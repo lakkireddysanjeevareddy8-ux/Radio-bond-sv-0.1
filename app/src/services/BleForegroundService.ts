@@ -48,15 +48,15 @@ class BleForegroundServiceClass {
     if (Platform.OS !== 'android') return;
 
     this.currentDeviceName = deviceName || 'Washroom Safety Guardian';
-    this.isForegroundActive = true;
     const statusText = `Connected to ${this.currentDeviceName} — 24/7 safety monitoring active`;
-    this.lastStatusText = statusText;
-    this.lastReconnectingState = false;
 
-    // 1. Genuine native Android connectedDevice service
+    // 1. Genuine native Android connectedDevice service (only mark active after native start succeeds)
     if (WSGForegroundService && typeof WSGForegroundService.startService === 'function') {
       try {
         await WSGForegroundService.startService(this.currentDeviceName, statusText);
+        this.isForegroundActive = true;
+        this.lastStatusText = statusText;
+        this.lastReconnectingState = false;
         logger.info('BLE_FG', `Native connectedDevice foreground service started for ${this.currentDeviceName}`);
         return;
       } catch (nativeErr: any) {
@@ -85,8 +85,12 @@ class BleForegroundServiceClass {
         trigger: null,
       });
 
+      this.isForegroundActive = true;
+      this.lastStatusText = statusText;
+      this.lastReconnectingState = false;
       logger.info('BLE_FG', `Active persistent notification posted for ${this.currentDeviceName}`);
     } catch (e: any) {
+      this.isForegroundActive = false;
       logger.warn('BLE_FG', `Could not schedule foreground notification: ${e?.message}`);
     }
   }

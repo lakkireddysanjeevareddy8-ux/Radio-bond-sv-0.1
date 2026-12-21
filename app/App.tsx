@@ -182,6 +182,7 @@ export default function App() {
   const activeDeviceId = useDeviceStore((s) => s.activeDeviceId);
 
   useEffect(() => {
+    let voicePromptTimer: any = null;
     if (deviceConfig) {
       deviceService.setCallbacks(
         (telemetry) => {
@@ -195,8 +196,9 @@ export default function App() {
         },
         (message) => {
           setVoicePrompt(message);
+          if (voicePromptTimer) clearTimeout(voicePromptTimer);
           // Auto clear voice prompt after 5 seconds
-          setTimeout(() => setVoicePrompt(null), 5000);
+          voicePromptTimer = setTimeout(() => setVoicePrompt(null), 5000);
         },
         () => {
           // Emergency resolved / person left
@@ -220,6 +222,7 @@ export default function App() {
     }
 
     return () => {
+      if (voicePromptTimer) clearTimeout(voicePromptTimer);
       deviceService.disconnect();
     };
   }, [deviceConfig?.deviceId, connectedDevice?.id, activeDeviceId, isSimulatorMode]);

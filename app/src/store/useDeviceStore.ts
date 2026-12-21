@@ -3,6 +3,7 @@ import { Telemetry, UserDeviceRole } from '../types';
 import { storage } from '../utils/storage';
 import { supabase } from '../services/supabaseClient';
 import { SecureTokenStorage } from '../utils/secureTokenStorage';
+import { sanitizeSavedDevicesList } from '../utils/startupRecovery';
 
 export interface SavedDevice {
   deviceId: string;
@@ -56,10 +57,7 @@ const loadPersistedDevices = (): SavedDevice[] => {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          // Strictly mark isOnline: false on load until live handshake/telemetry arrives
-          return parsed.map((d: SavedDevice) => ({ ...d, isOnline: false }));
-        }
+        return sanitizeSavedDevicesList<SavedDevice>(parsed);
       }
     }
   } catch (e) {
@@ -79,12 +77,11 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
   initDeviceStore: async () => {
     try {
       const loaded = await storage.getJSON<SavedDevice[]>(STORAGE_KEY, []);
-      if (Array.isArray(loaded) && loaded.length > 0) {
-        // Strictly mark isOnline: false until verified live
-        const offlineLoaded = loaded.map((d) => ({ ...d, isOnline: false }));
+      const sanitizedLoaded = sanitizeSavedDevicesList<SavedDevice>(loaded);
+      if (sanitizedLoaded.length > 0) {
         set({
-          devices: offlineLoaded,
-          activeDeviceId: get().activeDeviceId || offlineLoaded[0]?.deviceId || null,
+          devices: sanitizedLoaded,
+          activeDeviceId: get().activeDeviceId || sanitizedLoaded[0]?.deviceId || null,
         });
       }
       // 1. Sync owned devices from cloud account (enables phone replacement / app reinstallation)

@@ -257,14 +257,22 @@ object WSGAlarmPlayer {
     fun getAlarmVolumeStatus(context: Context): Map<String, Any> {
         val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-        val dndActive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && notificationManager != null) {
-            notificationManager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
-        } else {
+        val dndActive = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && notificationManager != null) {
+                notificationManager.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+            } else {
+                false
+            }
+        } catch (_: Exception) {
             false
         }
-        val dndPolicyAccess = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && notificationManager != null) {
-            notificationManager.isNotificationPolicyAccessGranted
-        } else {
+        val dndPolicyAccess = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && notificationManager != null) {
+                notificationManager.isNotificationPolicyAccessGranted
+            } else {
+                false
+            }
+        } catch (_: Exception) {
             false
         }
 

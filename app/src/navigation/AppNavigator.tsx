@@ -7,6 +7,7 @@ import { useAppStore } from '../store/useAppStore';
 import { useConnectionStore } from '../store/useConnectionStore';
 import { ConnectionManager } from '../services/ConnectionManager';
 import { PermissionService } from '../services/PermissionService';
+import { beginStartupAttempt, markStartupHealthy } from '../utils/startupRecovery';
 import { CaregiverInvitationService, extractInviteTokenFromUrl } from '../services/CaregiverInvitationService';
 import { supabase } from '../services/supabaseClient';
 import { useDeviceStore } from '../store/useDeviceStore';
@@ -103,7 +104,8 @@ export const AppNavigator = () => {
 
     const checkInitialState = async () => {
       try {
-        await ConnectionManager.init();
+        const recoveryDecision = await beginStartupAttempt();
+        await ConnectionManager.init({ skipStartupAutoConnect: recoveryDecision.inRecoveryMode });
         await useConnectionStore.getState().initConnectionStore();
         const persistedCompleted = await initAppStore();
         const report = await PermissionService.checkAllPermissions();
@@ -111,6 +113,7 @@ export const AppNavigator = () => {
         if (persistedCompleted || report.allEssentialGranted) {
           setHasCompletedSafetyOnboarding(true);
         }
+        await markStartupHealthy();
       } catch (err) {
         console.warn('[AppNavigator] Error checking permissions/onboarding state:', err);
       } finally {

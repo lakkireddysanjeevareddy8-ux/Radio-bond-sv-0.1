@@ -14,6 +14,8 @@ class EmergencyPushServiceClass {
   private processedEventIds: Set<string> = new Set<string>();
   private onEmergencyReceivedCallback?: (event: EmergencyEvent) => void;
   private tokenRefreshSub: any = null;
+  private lastDiagnosticCode: PushRegistrationFailureCode = 'NONE';
+  private lastDiagnosticMessage: string | null = null;
   private static readonly MAX_PUSH_AGE_MS = 30 * 60 * 1000;
 
   public setOnEmergencyReceived(callback: (event: EmergencyEvent) => void) {
@@ -249,6 +251,8 @@ class EmergencyPushServiceClass {
       const { PermissionService } = require('./PermissionService');
       const permStatus = await PermissionService.requestNotificationPermission();
       if (permStatus !== 'granted') {
+        this.lastDiagnosticCode = 'PERMISSION_DENIED';
+        this.lastDiagnosticMessage = 'Android notification permission is not granted.';
         console.log('[EmergencyPushService] Push registration skipped: Notification permission not granted');
         return null;
       }
@@ -267,13 +271,26 @@ class EmergencyPushServiceClass {
         tokenData = projectId
           ? await Notifications.getExpoPushTokenAsync({ projectId })
           : await Notifications.getExpoPushTokenAsync();
-      } catch (tokenErr) {
-        console.warn('[EmergencyPushService] Error getting Expo push token:', tokenErr);
+      } catch (tokenErr: any) {
+        const msg = String(tokenErr?.message || tokenErr || 'Token acquisition failed');
+        const isFirebaseMissing =
+          /FirebaseApp|google-services|FCM|Default FirebaseApp is not initialized/i.test(msg);
+        this.lastDiagnosticCode = isFirebaseMissing
+          ? 'FIREBASE_CONFIG_MISSING'
+          : !projectId
+          ? 'PROJECT_ID_MISSING'
+          : 'TOKEN_ACQUISITION_FAILED';
+        this.lastDiagnosticMessage = isFirebaseMissing
+          ? 'Firebase Android google-services.json is missing for com.sanjuamazing.app; FCM push token cannot initialize.'
+          : msg.slice(0, 180);
+        console.warn('[EmergencyPushService] Error getting Expo push token:', msg);
         return null;
       }
 
       const token = tokenData?.data;
       if (!token || typeof token !== 'string') {
+        this.lastDiagnosticCode = 'TOKEN_ACQUISITION_FAILED';
+        this.lastDiagnosticMessage = 'Expo push token provider returned an empty token.';
         return null;
       }
 
@@ -288,6 +305,7 @@ class EmergencyPushServiceClass {
       }
 
       // Backward compatible upsert into device_push_tokens table (only when user is authenticated)
+      let pushTableUpsertOk = false;
       if (userId) {
         try {
           const { error } = await supabase
@@ -306,13 +324,23 @@ class EmergencyPushServiceClass {
             );
 
           if (error) {
+            this.lastDiagnosticCode = 'SUPABASE_UPSERT_FAILED';
+            this.lastDiagnosticMessage = `Supabase push token registration failed: ${error.message}`;
             console.warn('[EmergencyPushService] Error saving push token to Supabase:', error.message);
           } else {
+            pushTableUpsertOk = true;
+            this.lastDiagnosticCode = 'REGISTERED';
+            this.lastDiagnosticMessage = null;
             console.log('[EmergencyPushService] Push token registered for authenticated user.');
           }
-        } catch (dbErr) {
+        } catch (dbErr: any) {
+          this.lastDiagnosticCode = 'SUPABASE_UPSERT_FAILED';
+          this.lastDiagnosticMessage = dbErr?.message || 'Supabase push token storage failed';
           console.warn('[EmergencyPushService] Database error saving push token:', dbErr);
         }
+      } else {
+        this.lastDiagnosticCode = 'UNAUTHENTICATED';
+        this.lastDiagnosticMessage = 'Sign in required before linking push token to your WSG-01 account.';
       }
 
       if (token) {
@@ -326,6 +354,9 @@ class EmergencyPushServiceClass {
         } catch {}
         await this.saveCurrentInstallationToken(token);
         this.startPushTokenRefreshListener(deviceId);
+        if (pushTableUpsertOk) {
+          this.lastDiagnosticCode = 'REGISTERED';
+        }
       }
 
       return token;
@@ -542,16 +573,56 @@ class EmergencyPushServiceClass {
       const { storage } = require('../utils/storage');
       const cached = (await storage.getJSON('wsg_current_expo_push_token')) as { token?: string } | null;
       const token = cached?.token || null;
+
+      let easProjectId: string | null = null;
+      let androidGoogleServicesConfigured = Platform.OS !== 'android';
+      try {
+        const Constants = require('expo-constants')?.default;
+        easProjectId =
+          Constants?.expoConfig?.extra?.eas?.projectId ||
+          Constants?.easConfig?.projectId ||
+          null;
+        if (Platform.OS === 'android') {
+          androidGoogleServicesConfigured = Boolean(Constants?.expoConfig?.android?.googleServicesFile);
+        }
+      } catch {}
+
+      let diagnosticCode = this.lastDiagnosticCode;
+      let diagnosticMessage = this.lastDiagnosticMessage;
+      if (token) {
+        diagnosticCode = 'REGISTERED';
+        diagnosticMessage = null;
+      } else if (diagnosticCode === 'NONE') {
+        if (!granted) {
+          diagnosticCode = 'PERMISSION_DENIED';
+          diagnosticMessage = 'Android notification permission is not granted.';
+        } else if (Platform.OS === 'android' && !androidGoogleServicesConfigured) {
+          diagnosticCode = 'FIREBASE_CONFIG_MISSING';
+          diagnosticMessage = 'Firebase Android config (google-services.json / expo.android.googleServicesFile) is not configured for com.sanjuamazing.app.';
+        } else if (!easProjectId) {
+          diagnosticCode = 'PROJECT_ID_MISSING';
+          diagnosticMessage = 'EAS Project ID is missing from app configuration.';
+        }
+      }
+
       return {
         permissionStatus: granted ? 'granted' : 'denied',
         hasExpoToken: Boolean(token),
         registeredTokenPrefix: token ? `${token.slice(0, 22)}...` : null,
+        diagnosticCode,
+        diagnosticMessage,
+        easProjectId,
+        androidGoogleServicesConfigured,
       };
     } catch {
       return {
         permissionStatus: 'undetermined',
         hasExpoToken: false,
         registeredTokenPrefix: null,
+        diagnosticCode: this.lastDiagnosticCode || 'NONE',
+        diagnosticMessage: this.lastDiagnosticMessage,
+        easProjectId: null,
+        androidGoogleServicesConfigured: Platform.OS !== 'android',
       };
     }
   }
@@ -589,9 +660,24 @@ class EmergencyPushServiceClass {
 
 export const EmergencyPushService = new EmergencyPushServiceClass();
 
+export type PushRegistrationFailureCode =
+  | 'NONE'
+  | 'REGISTERED'
+  | 'PERMISSION_DENIED'
+  | 'FIREBASE_CONFIG_MISSING'
+  | 'PROJECT_ID_MISSING'
+  | 'TOKEN_ACQUISITION_FAILED'
+  | 'UNAUTHENTICATED'
+  | 'SUPABASE_UPSERT_FAILED'
+  | 'WEB_UNSUPPORTED';
+
 export interface PushReadinessSummary {
   permissionStatus: string;
   hasExpoToken: boolean;
   registeredTokenPrefix: string | null;
+  diagnosticCode?: PushRegistrationFailureCode;
+  diagnosticMessage?: string | null;
+  easProjectId?: string | null;
+  androidGoogleServicesConfigured?: boolean;
 }
 

@@ -63,13 +63,13 @@ class SentryServiceClass {
     if (this.isInitialized) return;
 
     try {
-      const dsn =
-        process.env.EXPO_PUBLIC_SENTRY_DSN ||
-        'https://examplePublicKey@o0.ingest.sentry.io/0';
+      const configuredDsn = process.env.EXPO_PUBLIC_SENTRY_DSN;
+      const hasValidDsn = Boolean(configuredDsn && !configuredDsn.includes('examplePublicKey'));
+      const dsn = configuredDsn || 'https://examplePublicKey@o0.ingest.sentry.io/0';
 
       Sentry.init({
         dsn,
-        enabled: this.optInEnabled,
+        enabled: this.optInEnabled && hasValidDsn,
         release: `wsg-app@${APP_VERSION_STRING}`,
         dist: '1',
         enableAutoSessionTracking: false, // Strict privacy

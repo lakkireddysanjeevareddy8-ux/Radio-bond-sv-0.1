@@ -54,6 +54,8 @@ export const EmergencyScreen: React.FC = () => {
   const [monitoringDetails, setMonitoringDetails] = useState<EmergencyMonitoringDetails | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    let pulseLoop: Animated.CompositeAnimation | null = null;
     if (activeEmergency) {
       // 1. Play continuous emergency alarm siren and continuous vibration
       EmergencySoundService.resetMute();
@@ -73,8 +75,8 @@ export const EmergencyScreen: React.FC = () => {
       );
 
       // 2. High-urgency pulsating animation (skipped cleanly when Reduced Motion is active)
-      let pulseLoop: Animated.CompositeAnimation | null = null;
       isReduceMotionPreferred(reducedMotionEnabled).then((skipAnim) => {
+        if (cancelled) return;
         if (skipAnim) {
           pulseAnim.setValue(1);
           return;
@@ -101,6 +103,8 @@ export const EmergencyScreen: React.FC = () => {
     }
 
     return () => {
+      cancelled = true;
+      pulseLoop?.stop();
       EmergencySoundService.stopAll();
       EscalationEngineService.stopEscalation();
     };

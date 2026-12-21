@@ -3,6 +3,7 @@ import { DeviceConfig, Telemetry, EmergencyEvent, SafetyState, EscalationLogEntr
 import { User, Session } from '@supabase/supabase-js';
 import { supabase } from '../services/supabaseClient';
 import { storage } from '../utils/storage';
+import { sanitizeDeviceConfig, sanitizePrimedPermissions } from '../utils/startupRecovery';
 
 export type HardwareMode = 'REAL_HARDWARE' | 'DEMO_SIMULATOR';
 
@@ -127,7 +128,7 @@ const loadPersistedConfigSync = (): DeviceConfig => {
     if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(CONFIG_STORAGE_KEY);
       if (raw) {
-        return { ...defaultConfig, ...JSON.parse(raw) };
+        return sanitizeDeviceConfig(JSON.parse(raw), defaultConfig);
       }
     }
   } catch (e) {}
@@ -148,7 +149,7 @@ const loadPersistedPrimedPermissionsSync = (): { bluetooth: boolean; notificatio
     if (typeof window !== 'undefined' && window.localStorage) {
       const raw = window.localStorage.getItem(PRIMED_PERMISSIONS_STORAGE_KEY);
       if (raw) {
-        return JSON.parse(raw);
+        return sanitizePrimedPermissions(JSON.parse(raw));
       }
     }
   } catch {}
@@ -201,14 +202,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
 
       if (configVal) {
-        updates.deviceConfig = { ...defaultConfig, ...configVal };
+        updates.deviceConfig = sanitizeDeviceConfig(configVal, defaultConfig);
       }
       if (modeVal === 'DEMO_SIMULATOR' || modeVal === 'REAL_HARDWARE') {
         updates.hardwareMode = modeVal as HardwareMode;
         updates.isSimulatorMode = modeVal === 'DEMO_SIMULATOR';
       }
       if (primedVal) {
-        updates.hasPrimedPermissions = primedVal;
+        updates.hasPrimedPermissions = sanitizePrimedPermissions(primedVal);
       }
 
       set(updates);

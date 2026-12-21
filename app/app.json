@@ -99,7 +99,6 @@
         }
       ],
       "expo-secure-store",
-      "@sentry/react-native",
       "./plugins/withWSGForegroundService"
     ],
     "web": {

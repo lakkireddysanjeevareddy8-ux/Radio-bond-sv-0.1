@@ -56,6 +56,8 @@ class ConnectionManagerClass {
   // Listeners
   private listeners: Set<ConnectionManagerListener> = new Set();
   private isInitialized: boolean = false;
+  private btAdapterUnsub: (() => void) | null = null;
+  private appStateSub: { remove?: () => void } | null = null;
 
   /**
    * Calculates the exponential backoff delay in seconds:
@@ -92,7 +94,7 @@ class ConnectionManagerClass {
    * Initializes ConnectionManager once on application startup.
    * Wires Bluetooth adapter state transitions and AppState background/foreground resume.
    */
-  public async init(): Promise<void> {
+  public async init(options?: { skipStartupAutoConnect?: boolean }): Promise<void> {
     if (this.isInitialized) return;
     this.isInitialized = true;
 
@@ -113,7 +115,7 @@ class ConnectionManagerClass {
         'wsg_last_connected_device_meta',
         null as any
       );
-      if (lastMeta) {
+      if (lastMeta && typeof lastMeta === 'object' && typeof lastMeta.id === 'string' && lastMeta.id.trim()) {
         this.lastConnectedDevice = lastMeta;
         useConnectionStore.setState({ lastConnectedDeviceId: lastMeta.id });
       }
@@ -122,7 +124,7 @@ class ConnectionManagerClass {
     }
 
     // 3. Make ONE quiet verification attempt on startup if Bluetooth is ON and not manually disconnected
-    if (!this.isManualDisconnect && this.lastConnectedDevice?.id) {
+    if (!options?.skipStartupAutoConnect && !this.isManualDisconnect && this.lastConnectedDevice?.id) {
       const target = this.lastConnectedDevice;
       this.transitionTo('CHECKING', 'Startup: verifying device availability');
       BluetoothService.isBluetoothAvailable()
@@ -158,7 +160,8 @@ class ConnectionManagerClass {
     }
 
     // 4. Wire Bluetooth adapter state listener
-    BluetoothService.addBluetoothStateListener((adapterState) => {
+    this.btAdapterUnsub?.();
+    this.btAdapterUnsub = BluetoothService.addBluetoothStateListener((adapterState) => {
       console.log('[ConnectionManager] Bluetooth adapter state changed to:', adapterState);
       if (adapterState === 'off') {
         this.cancelReconnectTimer();
@@ -179,7 +182,8 @@ class ConnectionManagerClass {
     });
 
     // 5. Wire AppState resume listener & native single-owner BLE handover
-    AppState.addEventListener('change', async (nextState) => {
+    this.appStateSub?.remove?.();
+    this.appStateSub = AppState.addEventListener('change', async (nextState) => {
       if (nextState === 'active') {
         logger.info('CONN_MGR', 'App resumed to foreground: checking BLE connection health');
         console.log('[ConnectionManager] App resumed to foreground');
