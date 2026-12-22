@@ -12,6 +12,7 @@ import { logger } from '../utils/logger';
  */
 class EmergencyPushServiceClass {
   private processedEventIds: Set<string> = new Set<string>();
+  private handsetDeliveryReceipts: HandsetDeliveryReceipt[] = [];
   private onEmergencyReceivedCallback?: (event: EmergencyEvent) => void;
   private tokenRefreshSub: any = null;
   private lastDiagnosticCode: PushRegistrationFailureCode = 'NONE';
@@ -199,12 +200,32 @@ class EmergencyPushServiceClass {
     // 1. Dispatch through Android Native / Web Notification channel with sound & vibration
     EmergencySoundService.dispatchEmergencyNotification(emergencyEvent);
 
-    // 2. Notify in-app subscriber / zustand store
+    // 2. Record handset receipt telemetry (distinct from provider acceptance & user acknowledgement)
+    this.recordHandsetDeliveryReceipt({
+      eventId,
+      deviceId,
+      stage: 'handset_received',
+      channel: Platform.OS === 'android' ? 'android_push_or_ble' : Platform.OS,
+      receivedAtIso: new Date().toISOString(),
+    });
+
+    // 3. Notify in-app subscriber / zustand store
     if (this.onEmergencyReceivedCallback) {
       this.onEmergencyReceivedCallback(emergencyEvent);
     }
 
     return true;
+  }
+
+  public recordHandsetDeliveryReceipt(receipt: HandsetDeliveryReceipt): void {
+    this.handsetDeliveryReceipts = [
+      ...this.handsetDeliveryReceipts.filter((r) => r.eventId !== receipt.eventId),
+      receipt,
+    ].slice(-25);
+  }
+
+  public getHandsetDeliveryReceipts(): HandsetDeliveryReceipt[] {
+    return [...this.handsetDeliveryReceipts];
   }
 
   /**
@@ -679,5 +700,13 @@ export interface PushReadinessSummary {
   diagnosticMessage?: string | null;
   easProjectId?: string | null;
   androidGoogleServicesConfigured?: boolean;
+}
+
+export interface HandsetDeliveryReceipt {
+  eventId: string;
+  deviceId: string;
+  stage: 'handset_received';
+  channel: string;
+  receivedAtIso: string;
 }
 
