@@ -104,8 +104,13 @@ export const FirmwareUpdateScreen: React.FC = () => {
 
   const targetRelease: FirmwareRelease =
     otaInfo.targetRelease || DEFAULT_FALLBACK_RELEASE;
+  const isOtaSupported = FirmwareUpdateService.isOtaSupported(targetRelease);
+  const integrityCheck = FirmwareUpdateService.validateReleaseIntegrity(
+    targetRelease,
+    otaInfo.currentFw
+  );
   const isBatterySufficient = phoneBattery > 30;
-  const isEligible = isBleConnected && isDeviceOnWifi && isBatterySufficient;
+  const isEligible = isBleConnected && isDeviceOnWifi && isBatterySufficient && isOtaSupported && integrityCheck.valid;
   const hasUpdate = otaInfo.state === 'AVAILABLE';
 
   const handleStartUpdatePress = () => {
@@ -206,7 +211,7 @@ export const FirmwareUpdateScreen: React.FC = () => {
               <Text style={styles.versionValue}>{otaInfo.currentFw}</Text>
             </View>
             <View style={styles.versionArrowCol}>
-              <Text style={styles.versionArrow}>$\rightarrow$</Text>
+              <Text style={styles.versionArrow}>→</Text>
             </View>
             <View style={styles.versionCol}>
               <Text style={styles.versionLabel}>Latest Release</Text>
@@ -214,6 +219,22 @@ export const FirmwareUpdateScreen: React.FC = () => {
                 {targetRelease.fw}
               </Text>
             </View>
+          </View>
+
+          <View style={[styles.divider, { marginTop: spacing.sm }]} />
+          <View style={{ marginTop: spacing.sm, gap: 4 }}>
+            <Text style={styles.deviceIdText}>
+              OTA Capability: {isOtaSupported ? 'Verified Dual-Partition OTA' : 'Not Supported (Prototype v1 Firmware)'}
+            </Text>
+            <Text style={styles.deviceIdText}>
+              Hardware Compatibility: {(targetRelease.supported_hardware_revisions || ['WSG-01-REV1']).join(', ')}
+            </Text>
+            <Text style={styles.deviceIdText}>
+              Signature & Anti-Rollback: {integrityCheck.valid ? 'Verified' : integrityCheck.reason}
+            </Text>
+            <Text style={styles.deviceIdText}>
+              Recovery: If power/Wi-Fi drops during an OTA, WSG-01 dual-partition bootloader reverts to the previous partition after 60s health timeout.
+            </Text>
           </View>
         </View>
 

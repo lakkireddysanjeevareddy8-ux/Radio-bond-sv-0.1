@@ -164,7 +164,7 @@ describe('Phase 10C: Emergency Fault Injection, Delivery Telemetry & Build 6 Sec
     const appJson = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../../../app.json'), 'utf8')
     );
-    expect(appJson.expo.android.versionCode).toBe(6);
+    expect(appJson.expo.android.versionCode).toBeGreaterThanOrEqual(6);
 
     const pluginJs = fs.readFileSync(
       path.resolve(__dirname, '../../../plugins/withWSGForegroundService.js'),

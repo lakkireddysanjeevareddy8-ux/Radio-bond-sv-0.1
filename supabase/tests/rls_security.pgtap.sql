@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(92);
+SELECT plan(96);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -836,6 +836,44 @@ SELECT ok(
   NOT has_function_privilege('authenticated', 'public.accept_caregiver_invitation_v2_atomic(uuid, text, text, text, uuid, timestamptz)', 'EXECUTE'),
   'Authenticated users cannot bypass Edge Function token verification by calling accept_caregiver_invitation_v2_atomic directly'
 );
+
+-- 16. Phase 11A Manufacturing Registry, Warranty, Service History & OTA Manifest Security (Assertions 93-96)
+INSERT INTO public.manufacturing_device_registry (serial_number, hardware_revision, production_batch, claimed_device_id)
+VALUES ('SN-WSG-P11A-001', 'WSG-01-REV1', 'BATCH-2026-01', 'WSG-PGTAP-A');
+
+INSERT INTO public.device_warranty_records (device_id, owner_user_id, warranty_tier, expires_at)
+VALUES ('WSG-PGTAP-A', '11111111-1111-4111-8111-111111111111', 'STANDARD_12M', now() + interval '365 days');
+
+INSERT INTO public.device_service_history (device_id, owner_user_id, service_type, summary)
+VALUES ('WSG-PGTAP-A', '11111111-1111-4111-8111-111111111111', 'inspection', 'Factory QA pass');
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '22222222-2222-4222-8222-222222222222', true);
+SELECT set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","email":"ownerb@wsg.test","role":"authenticated"}', true);
+
+SELECT throws_ok(
+  $$ SELECT count(*) FROM public.manufacturing_device_registry $$,
+  '42501', NULL, 'Authenticated users cannot read manufacturing_device_registry'
+);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.device_warranty_records WHERE device_id = 'WSG-PGTAP-A'),
+  0,
+  'Owner B cannot read Owner A device_warranty_records'
+);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.device_service_history WHERE device_id = 'WSG-PGTAP-A'),
+  0,
+  'Owner B cannot read Owner A device_service_history'
+);
+
+SELECT throws_ok(
+  $$ INSERT INTO public.firmware_releases (version, fw, url, sha256) VALUES ('9.9.9', 'v9.9.9-rogue', 'https://evil.example/fw.bin', repeat('a', 64)) $$,
+  '42501', NULL, 'Authenticated users cannot insert or tamper firmware_releases manifests'
+);
+
+RESET ROLE;
 
 SELECT * FROM finish();
 ROLLBACK;

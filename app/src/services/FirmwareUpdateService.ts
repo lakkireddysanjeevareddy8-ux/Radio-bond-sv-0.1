@@ -13,6 +13,12 @@ export interface FirmwareRelease {
   protocol: number;
   url: string;
   sha256: string;
+  signature?: string;
+  signature_algorithm?: string;
+  supported_hardware_revisions?: string[];
+  min_compatible_version?: string;
+  rollback_protected?: boolean;
+  ota_verified?: boolean;
   release_notes: string;
   min_app_version?: string;
   file_size_bytes?: number;
@@ -25,6 +31,9 @@ export const DEFAULT_FALLBACK_RELEASE: FirmwareRelease = {
   protocol: 1,
   url: 'https://xobasrolmpmvrnjcikcq.supabase.co/storage/v1/object/public/firmware/wsg01_v1.3.0.bin',
   sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+  supported_hardware_revisions: ['WSG-01-REV1', 'WSG-01-REV2'],
+  rollback_protected: true,
+  ota_verified: false,
   release_notes: '• Dual-partition OTA support with 60-second health rollback guard.\n• HTTPS binary download with SHA-256 checksum integrity verification.\n• Improved Wi-Fi roaming and FreeRTOS task watchdog responsiveness.\n• Enhanced LD2410C millimeter-wave presence diagnostic tracking.',
   file_size_bytes: 1153434,
   published_at: '2026-11-09T12:00:00Z',
@@ -189,13 +198,63 @@ class FirmwareUpdateServiceClass {
   }
 
   /**
+   * Returns true only when the active firmware + release manifest both support
+   * cryptographically verified, dual-partition OTA. Current v1 prototype firmware returns false.
+   */
+  public isOtaSupported(release?: FirmwareRelease | null): boolean {
+    const target = release || this.latestRelease;
+    return Boolean(target?.ota_verified === true && target?.signature);
+  }
+
+  /**
+   * Validates release manifest integrity, signature presence, hardware revision compatibility,
+   * and anti-rollback protection.
+   */
+  public validateReleaseIntegrity(
+    release: FirmwareRelease,
+    currentFw: string,
+    deviceHardwareRevision?: string | null
+  ): { valid: boolean; reason?: string } {
+    if (!release.sha256 || !/^[a-f0-9]{64}$/i.test(release.sha256)) {
+      return { valid: false, reason: 'Invalid or missing SHA-256 firmware digest.' };
+    }
+    if (!release.signature || release.signature.trim().length < 16) {
+      return { valid: false, reason: 'Firmware release lacks a verified cryptographic signature.' };
+    }
+    if (
+      deviceHardwareRevision &&
+      Array.isArray(release.supported_hardware_revisions) &&
+      release.supported_hardware_revisions.length > 0 &&
+      !release.supported_hardware_revisions.includes(deviceHardwareRevision)
+    ) {
+      return {
+        valid: false,
+        reason: `Hardware revision ${deviceHardwareRevision} is not compatible with ${release.fw}.`,
+      };
+    }
+    if (!this.isVersionNewer(release.fw, currentFw)) {
+      return {
+        valid: false,
+        reason: `Anti-rollback policy blocked update: target ${release.fw} is not newer than ${currentFw}.`,
+      };
+    }
+    return { valid: true };
+  }
+
+  /**
    * Validates all safety prerequisites before allowing update execution:
    * 1. Phone battery > 30%
-   * 2. Device on Wi-Fi (connected and has SSID/IP)
-   * 3. Device connected over BLE
-   * 4. Valid pairing token in SecureStore
+   * 2. No active emergency & no unresolved emergency synchronization
+   * 3. Device on Wi-Fi (connected and has SSID/IP)
+   * 4. Device connected over BLE & gadget battery >= 30% (when reported)
+   * 5. Valid pairing token in SecureStore
+   * 6. Optional verified OTA signature / hardware revision / anti-rollback enforcement
    */
-  public async validatePrerequisites(deviceId: string, isDeviceOnWifi: boolean): Promise<{
+  public async validatePrerequisites(
+    deviceId: string,
+    isDeviceOnWifi: boolean,
+    options?: { hardwareRevision?: string | null; enforceVerifiedOta?: boolean }
+  ): Promise<{
     eligible: boolean;
     reason?: string;
     batteryLevel: number;
@@ -210,7 +269,38 @@ class FirmwareUpdateServiceClass {
       };
     }
 
-    // 2. Device Wi-Fi check
+    // 2. Emergency-safety & unresolved sync check
+    try {
+      const { useAppStore } = require('../store/useAppStore');
+      const { PendingEmergencyQueueService } = require('./PendingEmergencyQueueService');
+      const appState = useAppStore.getState();
+      if (appState.activeEmergency && String(appState.activeEmergency.status).toUpperCase() === 'ACTIVE') {
+        return {
+          eligible: false,
+          reason: 'Firmware updates are blocked while an emergency alert is active.',
+          batteryLevel: batteryResult.level,
+        };
+      }
+      if (PendingEmergencyQueueService?.isEmergencyPriorityActive?.()) {
+        return {
+          eligible: false,
+          reason: 'Firmware updates are blocked while emergency events are awaiting cloud synchronization.',
+          batteryLevel: batteryResult.level,
+        };
+      }
+      if (
+        typeof appState.deviceHealth?.batteryPct === 'number' &&
+        appState.deviceHealth.batteryPct < 30
+      ) {
+        return {
+          eligible: false,
+          reason: `WSG-01 gadget battery (${appState.deviceHealth.batteryPct}%) is below 30% safe update threshold.`,
+          batteryLevel: batteryResult.level,
+        };
+      }
+    } catch {}
+
+    // 3. Device Wi-Fi check
     if (!isDeviceOnWifi) {
       return {
         eligible: false,
@@ -219,7 +309,7 @@ class FirmwareUpdateServiceClass {
       };
     }
 
-    // 3. BLE connection check
+    // 4. BLE connection check
     const session = ConnectionManager.getActiveSession();
     if (!session) {
       return {
@@ -229,7 +319,7 @@ class FirmwareUpdateServiceClass {
       };
     }
 
-    // 4. Pairing token check
+    // 5. Pairing token check
     const token = await SecureTokenStorage.getDeviceToken(deviceId);
     if (!token) {
       return {
@@ -237,6 +327,26 @@ class FirmwareUpdateServiceClass {
         reason: 'No pairing security token found for this device. Please re-pair the device.',
         batteryLevel: batteryResult.level,
       };
+    }
+
+    // 6. Strict OTA verification gate when starting an actual update
+    if (options?.enforceVerifiedOta) {
+      const release = this.latestRelease || DEFAULT_FALLBACK_RELEASE;
+      if (!this.isOtaSupported(release)) {
+        return {
+          eligible: false,
+          reason: 'Not Supported: OTA installation is disabled until firmware-side cryptographic signing and dual-partition rollback are verified.',
+          batteryLevel: batteryResult.level,
+        };
+      }
+      const integrity = this.validateReleaseIntegrity(release, this.currentFw, options.hardwareRevision);
+      if (!integrity.valid) {
+        return {
+          eligible: false,
+          reason: integrity.reason,
+          batteryLevel: batteryResult.level,
+        };
+      }
     }
 
     return {
@@ -254,8 +364,8 @@ class FirmwareUpdateServiceClass {
       return;
     }
 
-    // Validate prerequisites
-    const prereq = await this.validatePrerequisites(deviceId, isDeviceOnWifi);
+    // Validate prerequisites including verified OTA signature, hardware revision, and anti-rollback
+    const prereq = await this.validatePrerequisites(deviceId, isDeviceOnWifi, { enforceVerifiedOta: true });
     if (!prereq.eligible) {
       this.state = 'ERROR';
       this.errorMessage = prereq.reason || 'Prerequisites check failed.';

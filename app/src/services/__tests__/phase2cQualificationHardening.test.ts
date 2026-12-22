@@ -173,7 +173,7 @@ describe('Phase 2C Ingress Atomicity, Strict Reboot Disambiguation & Legacy Auth
     expect(m15).toContain('tc.contact_user_id IS NOT NULL');
     expect(m15).toContain('p_hardware_uptime_sec < v_existing.hardware_uptime_sec');
     expect(m15Rb).toContain('DROP FUNCTION IF EXISTS public.ingest_emergency_atomic');
-    expect(pgtap).toContain('SELECT plan(92);');
+    expect(pgtap).toContain('SELECT plan(96);');
     expect(ciYaml).toContain('actions/upload-artifact@v4');
     expect(ciYaml).toContain('v1.46.3');
     // SignInScreen must NOT auto-accept trusted_contacts solely on matching email
