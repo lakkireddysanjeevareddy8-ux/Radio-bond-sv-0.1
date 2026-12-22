@@ -175,20 +175,13 @@ jobs:
           EXPO_PUBLIC_SUPABASE_URL: https://xobasrolmpmvrnjcikcq.supabase.co
           EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI
           SENTRY_DISABLE_AUTO_UPLOAD: 'true'
-          GRADLE_OPTS: '-Djava.net.preferIPv4Stack=true'
         run: |
           set -eEuo pipefail
           mkdir -p ../../ci-logs
           trap 'ERR_TAIL=$(tail -n 35 ../../ci-logs/android-gradle.log 2>/dev/null | tr "\n" " "); echo "::error title=Android Gradle Build Failure::$ERR_TAIL"' ERR
           if ! ./gradlew :app:compileDebugKotlin :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee ../../ci-logs/android-gradle.log; then
-            if grep -q "org.gradle.toolchains.foojay-resolver-convention" ../../ci-logs/android-gradle.log; then
-              FOOJAY_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 10 "https://plugins.gradle.org/m2/org/gradle/toolchains/foojay-resolver-convention/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin/1.0.0/org.gradle.toolchains.foojay-resolver-convention.gradle.plugin-1.0.0.pom" || echo "000")
-              echo "Gradle Plugin Portal foojay probe HTTP=$FOOJAY_CODE; falling back to preinstalled JDK 17" | tee -a ../../ci-logs/android-gradle.log
-              sed -i 's|^plugins { id("org.gradle.toolchains.foojay-resolver-convention")|// CI fallback (JDK 17 preinstalled): plugins { id("org.gradle.toolchains.foojay-resolver-convention")|' ../node_modules/@react-native/gradle-plugin/settings.gradle.kts
-              ./gradlew :app:compileDebugKotlin :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee -a ../../ci-logs/android-gradle.log
-            else
-              exit 1
-            fi
+            echo "=== Retrying Gradle with --info --refresh-dependencies to diagnose repository resolution ===" | tee -a ../../ci-logs/android-gradle.log
+            ./gradlew :app:compileDebugKotlin :app:assembleDebug --no-daemon --info --refresh-dependencies 2>&1 | tee -a ../../ci-logs/android-gradle.log
           fi
       - name: Inspect Compiled APK Manifest, Packaged Kotlin Classes & JS Bundle
         run: |
