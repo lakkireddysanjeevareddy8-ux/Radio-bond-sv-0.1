@@ -403,6 +403,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           try {
             const { ConnectionManager } = require('../services/ConnectionManager');
             ConnectionManager.resetForAccountSwitch?.('Auth account changed');
+            const { SystemRecoveryEngine } = require('../services/SystemRecoveryEngine');
+            SystemRecoveryEngine.resetForAccountSwitch?.();
           } catch {}
         }
         set({ user: newSession?.user ?? null, session: newSession ?? null });
@@ -434,6 +436,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (typeof ConnectionManager?.resetForAccountSwitch === 'function') {
         await ConnectionManager.resetForAccountSwitch('User signed out');
       }
+      const { SystemRecoveryEngine } = require('../services/SystemRecoveryEngine');
+      SystemRecoveryEngine.resetForAccountSwitch?.();
     } catch {}
     try {
       const { EmergencyPushService } = require('../services/EmergencyPushService');

@@ -139,6 +139,13 @@ export const Bathroom3DCanvas: React.FC<Bathroom3DCanvasProps> = ({
 
     const loop = (timestamp: number) => {
       if (!isMounted) return;
+      try {
+        const { SystemRecoveryEngine } = require('../services/SystemRecoveryEngine');
+        if (SystemRecoveryEngine?.isEmergencyPriorityActive?.()) {
+          pulseAnimRef.current = requestAnimationFrame(loop);
+          return;
+        }
+      } catch {}
       if (!startTimestamp) startTimestamp = timestamp;
       if (timestamp - lastPaintTimestamp >= minFrameIntervalMs) {
         lastPaintTimestamp = timestamp;

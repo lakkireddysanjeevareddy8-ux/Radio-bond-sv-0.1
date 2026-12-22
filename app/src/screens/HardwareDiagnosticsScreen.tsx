@@ -39,6 +39,7 @@ import { ConnectionManager } from '../services/ConnectionManager';
 import { BluetoothService } from '../services/bluetoothService';
 import { DeviceProvisioningService } from '../services/deviceProvisioningService';
 import { SecureTokenStorage } from '../utils/secureTokenStorage';
+import { SystemRecoveryEngine, MonitoringContinuitySnapshot } from '../services/SystemRecoveryEngine';
 import {
   DeviceHealthService,
   DiagnosticTestKey,
@@ -130,6 +131,8 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
         const hist = await DeviceHealthService.fetchHealthHistory(user?.id, devId, 15);
         setHealthHistory(hist.entries);
         setHistoryCachedOnly(hist.isCachedOnly);
+        const cont = await SystemRecoveryEngine.getContinuitySnapshot();
+        setContinuity(cont);
       } catch {}
       setRefreshing(false);
     }
@@ -140,7 +143,14 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
   }, [onRefresh]);
 
   // 1. BLE Ping Test
+  const [continuity, setContinuity] = useState<MonitoringContinuitySnapshot | null>(null);
+  const [runningRecovery, setRunningRecovery] = useState(false);
+
   const handlePingTest = async () => {
+    if (SystemRecoveryEngine.isEmergencyPriorityActive()) {
+      setPingResult({ success: false, message: 'Deferred: Active emergency monitoring has resource priority.' });
+      return;
+    }
     if (!isBleConnected) {
       setPingResult({ success: false, message: 'Device offline. Reconnect Bluetooth first.' });
       return;
@@ -171,6 +181,10 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
 
   // 2. Hardware Alarm Buzzer Test (GPIO4)
   const handleBuzzerTest = async () => {
+    if (SystemRecoveryEngine.isEmergencyPriorityActive()) {
+      Alert.alert('Emergency Priority Active', 'Routine buzzer diagnostics are paused while an active emergency is underway.');
+      return;
+    }
     if (!isBleConnected) {
       Alert.alert('Offline', 'Connect to WSG-01 via Bluetooth to test the hardware buzzer.');
       return;
@@ -220,6 +234,10 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
 
   // 3. Audio / Speaker Prompt Test (PAM8403 on GPIO25)
   const handleSpeakerTest = async () => {
+    if (SystemRecoveryEngine.isEmergencyPriorityActive()) {
+      setToneResult('Deferred: Active emergency monitoring has resource priority.');
+      return;
+    }
     if (!isBleConnected) {
       Alert.alert('Offline', 'Connect via Bluetooth to test audio output.');
       return;
@@ -453,6 +471,72 @@ export const HardwareDiagnosticsScreen: React.FC = () => {
               <Text style={styles.actionBtnSecondaryText}>Run Verified 11-Point Self-Test Suite</Text>
             </>
           )}
+        </TouchableOpacity>
+      </View>
+
+      {/* Monitoring Continuity & Self-Recovery Card */}
+      <View style={styles.card}>
+        <View style={styles.cardHeader}>
+          <View style={styles.iconBox}>
+            <ShieldCheck size={20} color={colors.primary} />
+          </View>
+          <View style={styles.headerTextWrap}>
+            <Text style={styles.cardTitle}>Monitoring Continuity & Recovery</Text>
+            <Text style={styles.cardSub}>
+              Status: {continuity?.recoveryStatus || 'IDLE'}
+              {continuity?.emergencyPriorityActive ? ' • EMERGENCY PRIORITY ACTIVE' : ''}
+            </Text>
+          </View>
+        </View>
+        <View style={[styles.testRow, { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 6 }]}>
+          <Text style={styles.testRowSub}>
+            Last Gadget Comm: {continuity?.lastGadgetCommAtIso ? new Date(continuity.lastGadgetCommAtIso).toLocaleString() : 'Not verified'}
+          </Text>
+        </View>
+        <View style={[styles.testRow, { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 6 }]}>
+          <Text style={styles.testRowSub}>
+            Last Cloud Sync: {continuity?.lastCloudSyncAtIso ? new Date(continuity.lastCloudSyncAtIso).toLocaleString() : 'Not verified'}
+          </Text>
+        </View>
+        <View style={[styles.testRow, { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 6 }]}>
+          <Text style={styles.testRowSub}>
+            Interruption: {continuity?.monitoringInterruptionLabel || 'Checking...'}
+          </Text>
+        </View>
+        <View style={[styles.testRow, { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 6 }]}>
+          <Text style={styles.testRowSub}>
+            Pending Emergency Syncs: {continuity?.pendingEmergencySyncCount ?? 0} • Last Recovery:{' '}
+            {continuity?.lastRecoveryAttempt ? `${continuity.lastRecoveryAttempt.trigger} (${continuity.lastRecoveryAttempt.outcome})` : 'None'}
+          </Text>
+        </View>
+        {continuity?.limitedProtectionReason && (
+          <View style={[styles.testRow, { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 6 }]}>
+            <Text style={[styles.testRowSub, { color: colors.warningText }]}>
+              Limited Protection: {continuity.limitedProtectionReason}
+            </Text>
+          </View>
+        )}
+        <View style={[styles.testRow, { borderTopWidth: 1, borderTopColor: colors.border, paddingVertical: 6 }]}>
+          <Text style={styles.testRowSub}>
+            Recommended Action: {continuity?.recommendedUserAction || 'None'}
+          </Text>
+        </View>
+        <TouchableOpacity
+          style={[styles.actionBtnSecondary, { marginTop: 10 }]}
+          disabled={runningRecovery}
+          onPress={async () => {
+            setRunningRecovery(true);
+            try {
+              await SystemRecoveryEngine.recover('FAILED_CLOUD_SYNC');
+              await onRefresh();
+            } finally {
+              setRunningRecovery(false);
+            }
+          }}
+        >
+          <Text style={styles.actionBtnSecondaryText}>
+            {runningRecovery ? 'Running Self-Recovery Check...' : 'Run Safe Self-Recovery Check'}
+          </Text>
         </TouchableOpacity>
       </View>
 
