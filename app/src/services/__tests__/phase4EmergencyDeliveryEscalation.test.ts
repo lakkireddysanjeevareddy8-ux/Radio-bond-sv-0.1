@@ -420,7 +420,7 @@ describe('Phase 4 Emergency State Machine, Durable Outbox, Escalation & Recovery
     expect(m17).toContain('get_emergency_monitoring_details');
     expect(m17).not.toContain("current_user IN ('postgres'");
     expect(m17Rb).toContain('DROP TABLE IF EXISTS public.emergency_escalations');
-    expect(pgtap).toContain('SELECT plan(88);');
+    expect(pgtap).toContain('SELECT plan(92);');
     expect(ci).toContain('process-emergency-escalation/index.ts');
   });
 });

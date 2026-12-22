@@ -323,7 +323,7 @@ describe('Phase 7: Offline Operation, Persistent Emergency Outbox & Store-and-Fo
     expect(m20).toContain('REVOKE ALL ON FUNCTION public.sync_offline_emergency_event');
     expect(m20Rb).toContain('DROP FUNCTION IF EXISTS public.sync_offline_emergency_event');
 
-    expect(pgtap).toContain('SELECT plan(88);');
+    expect(pgtap).toContain('SELECT plan(92);');
     expect(pgtap).toContain('ACTIVE_EMERGENCY:true');
     expect(pgtap).toContain('HISTORICAL_OUTAGE_RECOVERY:resolved');
 

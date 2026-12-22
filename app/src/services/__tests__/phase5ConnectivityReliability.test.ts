@@ -414,6 +414,6 @@ public class MainApplication extends Application {
     expect(m18).toContain('wsg_internal.authorized_lifecycle_updates');
     expect(m18).toContain('get_device_connectivity_snapshot');
     expect(m18).not.toContain("current_user IN ('postgres'");
-    expect(pgtap).toContain('SELECT plan(88);');
+    expect(pgtap).toContain('SELECT plan(92);');
   });
 });

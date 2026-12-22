@@ -317,7 +317,7 @@ describe('Phase 8: Device Health Assessment, Fault Detection, Battery & Diagnost
     expect(m21).toContain('get_device_health_history');
     expect(m21Rb).toContain('DROP TABLE IF EXISTS public.device_health_history');
 
-    expect(pgtap).toContain('SELECT plan(88);');
+    expect(pgtap).toContain('SELECT plan(92);');
     expect(pgtap).toContain('Caregiver cannot record owner device health transitions');
     expect(ci).toContain('21_phase8_device_health_history_rollback.sql');
     expect(ci).toContain('21_phase8_device_health_history.sql');

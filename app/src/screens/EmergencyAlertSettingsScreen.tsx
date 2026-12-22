@@ -17,7 +17,10 @@ import { Card, Button, Pill, SectionTitle, ListRow } from '../components/ui';
 import { EmergencySoundService } from '../services/EmergencySoundService';
 import { PermissionService } from '../services/PermissionService';
 import { MonitoringReadinessService, MonitoringReadinessReport } from '../services/MonitoringReadinessService';
+import { NotificationHealthService, NotificationHealthSnapshot } from '../services/NotificationHealthService';
+import { EmergencyPushService } from '../services/EmergencyPushService';
 import { BatteryOptimizationService } from '../services/BatteryOptimizationService';
+import { useDeviceStore } from '../store/useDeviceStore';
 import { storage } from '../utils/storage';
 
 const ALERT_PREFS_STORAGE_KEY = 'wsg_emergency_alert_preferences';
@@ -51,7 +54,10 @@ export const EmergencyAlertSettingsScreen: React.FC = () => {
   const [canUseFullScreen, setCanUseFullScreen] = useState<boolean | null>(null);
   const [notificationPermission, setNotificationPermission] = useState<string>('checking');
   const [volumeStatus, setVolumeStatus] = useState<AlarmVolumeStatus | null>(null);
+  const activeDevice = useDeviceStore((s) => s.getActiveDevice());
   const [readinessReport, setReadinessReport] = useState<MonitoringReadinessReport | null>(null);
+  const [notificationHealth, setNotificationHealth] = useState<NotificationHealthSnapshot | null>(null);
+  const [isSendingTestNotif, setIsSendingTestNotif] = useState(false);
   const [isTestingAlarm, setIsTestingAlarm] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
@@ -135,8 +141,12 @@ export const EmergencyAlertSettingsScreen: React.FC = () => {
         setCanUseFullScreen(true);
       }
 
-      const report = await MonitoringReadinessService.evaluateReadiness();
+      const [report, health] = await Promise.all([
+        MonitoringReadinessService.evaluateReadiness(),
+        NotificationHealthService.evaluateHealth(activeDevice?.logicalDeviceId || activeDevice?.deviceId || null),
+      ]);
       setReadinessReport(report);
+      setNotificationHealth(health);
     } catch (e) {
       console.warn('[EmergencyAlertSettings] Status check error:', e);
     } finally {
@@ -451,6 +461,147 @@ export const EmergencyAlertSettingsScreen: React.FC = () => {
           <Text style={styles.infoText}>
             {readinessReport?.forceStopNote || BatteryOptimizationService.getManufacturerGuidance().forceStopWarning}
           </Text>
+        </View>
+      </Card>
+
+      {/* Phase 10A Notification Health Dashboard */}
+      <SectionTitle title="Notification Health Dashboard" />
+      <Card style={styles.card}>
+        {notificationHealth?.limitedProtectionActive && (
+          <View style={[styles.warningBanner, { marginTop: 0, marginBottom: spacing.md }]}>
+            <Text style={styles.warningText}>
+              LIMITED PROTECTION: {notificationHealth.limitedProtectionReason}
+            </Text>
+          </View>
+        )}
+
+        <ListRow
+          title="Firebase Initialization"
+          subtitle={notificationHealth?.firebaseStatusText || 'Checking...'}
+          rightElement={
+            <Pill
+              tone={notificationHealth?.firebaseInitialized ? 'safe' : 'emergency'}
+              label={notificationHealth?.firebaseInitialized ? 'INIT OK' : 'MISSING'}
+            />
+          }
+        />
+        <ListRow
+          title="Notification Permissions"
+          subtitle={`OS Permission: ${(notificationHealth?.notificationPermission || notificationPermission).toUpperCase()}`}
+          rightElement={
+            <Pill
+              tone={(notificationHealth?.notificationPermission || notificationPermission) === 'granted' ? 'safe' : 'emergency'}
+              label={(notificationHealth?.notificationPermission || notificationPermission) === 'granted' ? 'GRANTED' : 'DENIED'}
+            />
+          }
+        />
+        <ListRow
+          title="Push Registration Status"
+          subtitle={
+            notificationHealth?.pushTokenPrefix
+              ? `Registered (${notificationHealth.pushTokenPrefix})`
+              : notificationHealth?.pushRegistrationStatus || 'UNREGISTERED'
+          }
+          rightElement={
+            <Pill
+              tone={notificationHealth?.pushRegistrationStatus === 'REGISTERED' ? 'safe' : 'emergency'}
+              label={notificationHealth?.pushRegistrationStatus === 'REGISTERED' ? 'ACTIVE' : 'INCOMPLETE'}
+            />
+          }
+        />
+        <ListRow
+          title="Last Successful Test Notification"
+          subtitle={
+            notificationHealth?.lastTestNotification
+              ? `${new Date(notificationHealth.lastTestNotification.sentAtIso).toLocaleString()} (${notificationHealth.lastTestNotification.channel})`
+              : 'No verified test notification sent yet'
+          }
+          rightElement={
+            <Pill
+              tone={notificationHealth?.lastTestNotification ? 'safe' : 'warning'}
+              label={notificationHealth?.lastTestNotification ? 'VERIFIED' : 'NOT TESTED'}
+            />
+          }
+        />
+        <ListRow
+          title="Background Monitoring Readiness"
+          subtitle={notificationHealth?.backgroundMonitoringText || 'Checking...'}
+          rightElement={
+            <Pill
+              tone={notificationHealth?.backgroundMonitoringReady ? 'safe' : 'warning'}
+              label={notificationHealth?.backgroundMonitoringReady ? 'READY' : 'DEGRADED'}
+            />
+          }
+        />
+        <ListRow
+          title="Cloud Connectivity"
+          subtitle={`Supabase Backend: ${notificationHealth?.cloudConnectivity || 'CHECKING'}`}
+          rightElement={
+            <Pill
+              tone={notificationHealth?.cloudConnectivity === 'CONNECTED' ? 'safe' : 'warning'}
+              label={notificationHealth?.cloudConnectivity || 'CHECKING'}
+            />
+          }
+        />
+        <ListRow
+          title="Family Notification Readiness"
+          subtitle={notificationHealth?.familyReadiness.statusText || 'Checking caregivers...'}
+          rightElement={
+            <Pill
+              tone={(notificationHealth?.familyReadiness.activeCaregiversCount || 0) > 0 ? 'safe' : 'warning'}
+              label={`${notificationHealth?.familyReadiness.activeCaregiversCount ?? 0} LINKED`}
+            />
+          }
+        />
+        <ListRow
+          title="Email Delivery Configuration"
+          subtitle={notificationHealth?.emailDeliveryStatus || 'Checking...'}
+          rightElement={<Pill tone="warning" label="DOMAIN REQ" />}
+        />
+
+        <View style={{ marginTop: spacing.md, gap: spacing.xs }}>
+          <TouchableOpacity
+            style={[styles.testButton, { backgroundColor: colors.primary }]}
+            disabled={isSendingTestNotif}
+            onPress={async () => {
+              setIsSendingTestNotif(true);
+              try {
+                const res = await NotificationHealthService.sendTestNotification(
+                  activeDevice?.name || 'Washroom Safety Guardian'
+                );
+                await checkStatus();
+                if (res.success) {
+                  Alert.alert('Test Notification Sent', 'Local notification channel verified. Remote FCM push still requires google-services.json.');
+                } else {
+                  Alert.alert('Test Notification Failed', res.error || 'Unable to trigger test notification.');
+                }
+              } finally {
+                setIsSendingTestNotif(false);
+              }
+            }}
+          >
+            <Text style={styles.testButtonText}>
+              {isSendingTestNotif ? 'SENDING TEST NOTIFICATION...' : '🔔 SEND TEST NOTIFICATION'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.settingsActionBtn, { backgroundColor: '#334155' }]}
+            onPress={async () => {
+              const token = await EmergencyPushService.registerForPushNotifications(
+                activeDevice?.logicalDeviceId || activeDevice?.deviceId || 'WSG-000001'
+              );
+              await checkStatus();
+              if (!token) {
+                Alert.alert(
+                  'Push Registration Incomplete',
+                  'Remote push registration failed. On Android standalone APKs, verify notification permission and ensure Firebase google-services.json is configured for com.sanjuamazing.app.'
+                );
+              }
+            }}
+          >
+            <Text style={styles.settingsActionBtnText}>↻ RETRY PUSH TOKEN REGISTRATION</Text>
+          </TouchableOpacity>
         </View>
       </Card>
     </ScrollView>

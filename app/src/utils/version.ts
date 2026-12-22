@@ -9,7 +9,7 @@ export const APP_VERSION =
 export const APP_BUILD_NUMBER =
   Constants.expoConfig?.android?.versionCode ||
   (Constants as any)?.expoConfig?.ios?.buildNumber ||
-  3;
+  4;
 
 export const APP_VERSION_STRING = `v${APP_VERSION} (Build ${APP_BUILD_NUMBER})`;
 

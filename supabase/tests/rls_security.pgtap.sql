@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(88);
+SELECT plan(92);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -808,7 +808,34 @@ SELECT throws_ok(
   '42501', NULL, 'Revoked caregiver immediately loses device health history access'
 );
 
+-- 15. Phase 10A Notification Registration, Revocation, Cross-Tenant & Token Replay Assertions (Assertions 89-92)
+SELECT throws_ok(
+  $$ INSERT INTO public.device_push_tokens (device_id, push_token, platform, provider, user_id, active)
+     VALUES ('WSG-PGTAP-2C', 'ExponentPushToken[forged-owner-token]', 'android', 'expo', '11111111-1111-4111-8111-111111111111', true) $$,
+  '42501', NULL, 'Revoked/unrelated user cannot register device_push_tokens under Owner A user_id'
+);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.emergency_events WHERE device_id = 'WSG-PGTAP-2C'),
+  0,
+  'Revoked caregiver cannot read emergency_events for previously shared device'
+);
+
+SELECT set_config('request.jwt.claim.sub', '22222222-2222-4222-8222-222222222222', true);
+SELECT set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","email":"ownerb@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.device_caregiver_invitations WHERE device_id IN ('WSG-PGTAP-A', 'WSG-PGTAP-2C')),
+  0,
+  'Owner B cannot view Owner A caregiver invitations across tenants'
+);
+
 RESET ROLE;
+
+SELECT ok(
+  NOT has_function_privilege('authenticated', 'public.accept_caregiver_invitation_v2_atomic(uuid, text, text, text, uuid, timestamptz)', 'EXECUTE'),
+  'Authenticated users cannot bypass Edge Function token verification by calling accept_caregiver_invitation_v2_atomic directly'
+);
 
 SELECT * FROM finish();
 ROLLBACK;
