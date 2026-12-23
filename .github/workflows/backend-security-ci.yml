@@ -173,14 +173,17 @@ jobs:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           set -eEuo pipefail
-          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-            echo "::error::GOOGLE_SERVICES_JSON_BASE64 secret is missing!"
-            exit 1
-          fi
-          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > google-services.json
           node -e "
             const fs = require('fs');
-            const gs = JSON.parse(fs.readFileSync('google-services.json', 'utf8'));
+            const raw = (process.env.GOOGLE_SERVICES_JSON_BASE64 || '').trim();
+            if (!raw) {
+              console.error('GOOGLE_SERVICES_JSON_BASE64 secret is empty');
+              process.exit(1);
+            }
+            const decoded = raw.startsWith('{')
+              ? raw
+              : Buffer.from(raw.replace(/\s+/g, ''), 'base64').toString('utf8');
+            const gs = JSON.parse(decoded);
             const pid = gs?.project_info?.project_id;
             const pkgs = (gs?.client || []).map(c => c?.client_info?.android_client_info?.package_name);
             if (pid !== 'project-1a27bcbf-5ccc-437c-977') {
@@ -191,7 +194,8 @@ jobs:
               console.error('Android package mismatch:', pkgs);
               process.exit(1);
             }
-            console.log('Validated google-services.json for', pid, 'com.sanjuamazing.app');
+            fs.writeFileSync('google-services.json', JSON.stringify(gs, null, 2));
+            console.log('Validated and wrote google-services.json for', pid, 'com.sanjuamazing.app');
           "
       - name: Generate Android Project (Expo Prebuild x2 Idempotency Check)
         working-directory: app
