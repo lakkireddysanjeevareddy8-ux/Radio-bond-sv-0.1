@@ -66,16 +66,7 @@ static const char* SUPABASE_ROOT_CA =
 // ============================================================================
 // 1. Deterministic Radar Monitoring State Machine & Adjustable Config
 // ============================================================================
-enum RadarState {
-  RADAR_UNKNOWN = 0,
-  RADAR_NO_PRESENCE,
-  RADAR_MOVING,
-  RADAR_STATIONARY,
-  RADAR_CHECK_IN_REQUIRED,
-  RADAR_EMERGENCY_PENDING,
-  RADAR_EMERGENCY_ACTIVE,
-  RADAR_SENSOR_FAULT
-};
+// RadarState enum defined in board_config.h
 
 static const char* radarStateToStr(RadarState s) {
   switch (s) {
@@ -105,15 +96,7 @@ static const unsigned long RADAR_FAULT_TIMEOUT_MS = 15000UL;
 // ============================================================================
 // 2. Voice & Acoustic Health Monitoring (INMP441 + Echo Suppression)
 // ============================================================================
-struct VoiceHealth {
-  bool micOk;
-  bool inferenceActive;
-  bool clippingDetected;
-  bool missingAudioDetected;
-  unsigned long speakerEchoSuppressUntilMs;
-  unsigned long lastVoiceTriggerMs;
-  uint32_t inferenceErrorCount;
-};
+// VoiceHealth struct defined in board_config.h
 
 static VoiceHealth g_voiceHealth = { true, false, false, false, 0, 0, 0 };
 static const float VOICE_CONFIDENCE_THRESHOLD = 0.85f;
@@ -126,14 +109,7 @@ static const unsigned long VOICE_DEDUP_COOLDOWN_MS = 10000UL;
 #define WSG_NVS_EMG_NAMESPACE "wsg01_v2_q"
 #define WSG_EMG_QUEUE_CAP     12
 
-struct QueuedEmergencyRecord {
-  char externalEventId[40];
-  char triggerSource[24];
-  uint64_t occurredAtUnix;
-  uint32_t replaySeq;
-  uint8_t isTest;
-  uint32_t crc32;
-};
+// QueuedEmergencyRecord struct defined in board_config.h
 
 static Preferences g_cfgPrefs;
 static Preferences g_emgPrefs;

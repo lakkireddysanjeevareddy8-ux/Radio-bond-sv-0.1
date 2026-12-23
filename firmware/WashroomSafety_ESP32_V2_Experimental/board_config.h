@@ -48,3 +48,34 @@
   #define PIN_I2S_SD                33
   #define PIN_SPEAKER_AMP_EN        -1
 #endif
+
+// Shared types placed in header so Arduino preprocessor prototypes resolve cleanly
+enum RadarState {
+  RADAR_UNKNOWN = 0,
+  RADAR_NO_PRESENCE,
+  RADAR_MOVING,
+  RADAR_STATIONARY,
+  RADAR_CHECK_IN_REQUIRED,
+  RADAR_EMERGENCY_PENDING,
+  RADAR_EMERGENCY_ACTIVE,
+  RADAR_SENSOR_FAULT
+};
+
+struct VoiceHealth {
+  bool micOk;
+  bool inferenceActive;
+  bool clippingDetected;
+  bool missingAudioDetected;
+  unsigned long speakerEchoSuppressUntilMs;
+  unsigned long lastVoiceTriggerMs;
+  uint32_t inferenceErrorCount;
+};
+
+struct QueuedEmergencyRecord {
+  char externalEventId[40];
+  char triggerSource[24];
+  uint64_t occurredAtUnix;
+  uint32_t replaySeq;
+  uint8_t isTest;
+  uint32_t crc32;
+};
