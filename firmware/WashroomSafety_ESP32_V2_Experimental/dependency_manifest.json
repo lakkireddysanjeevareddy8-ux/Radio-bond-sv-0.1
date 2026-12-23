@@ -1,0 +1,31 @@
+{
+  "name": "WashroomSafety_ESP32_V2_Experimental",
+  "version": "2.0.0-exp",
+  "protocol_version": 2,
+  "status": "EXPERIMENTAL_NOT_FLASHED",
+  "targets": [
+    {
+      "name": "esp32-wroom-32-prototype",
+      "fqbn": "esp32:esp32:esp32",
+      "hw_rev": "WSG-01-REV1"
+    },
+    {
+      "name": "esp32-s3-custom-pcb",
+      "fqbn": "esp32:esp32:esp32s3",
+      "hw_rev": "WSG-01-REV2-S3"
+    }
+  ],
+  "libraries": {
+    "ArduinoJson": "^7.0.4",
+    "NimBLE-Arduino": "2.6.0",
+    "WiFiClientSecure": "esp32-core-3.x",
+    "Preferences": "esp32-core-3.x",
+    "esp_task_wdt": "esp-idf-5.x",
+    "esp_ota_ops": "esp-idf-5.x"
+  },
+  "toolchain_status": {
+    "arduino_cli": "NOT_INSTALLED_ON_WORKSTATION",
+    "platformio": "NOT_INSTALLED_ON_WORKSTATION",
+    "esp_idf": "NOT_INSTALLED_ON_WORKSTATION"
+  }
+}

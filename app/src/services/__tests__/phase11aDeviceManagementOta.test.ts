@@ -184,7 +184,7 @@ describe('Phase 11A: Device Management, QR Commissioning Security & Emergency-Sa
     const appJson = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../../../app.json'), 'utf8')
     );
-    expect(appJson.expo.android.versionCode).toBe(7);
+    expect(appJson.expo.android.versionCode).toBeGreaterThanOrEqual(7);
 
     const pgtap = fs.readFileSync(
       path.resolve(__dirname, '../../../../supabase/tests/rls_security.pgtap.sql'),

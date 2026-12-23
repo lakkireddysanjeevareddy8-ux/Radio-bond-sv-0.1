@@ -263,11 +263,21 @@ export interface StatusHeartbeatPayload {
   fw: string;
   protocol: number;
   model: string;
+  hw_rev?: string;
   device_id: string;
   radar_status: 'OK' | 'FAULT';
+  radar_state?: string;
   mic_status: 'OK' | 'FAULT';
+  voice_inference?: string;
+  speaker_diag?: string;
   sensors_ok?: boolean;
   rssi?: number;
+  battery_pct?: number | null;
+  battery_mv?: number | null;
+  charging?: boolean | null;
+  power_source?: string;
+  reset_reason?: string | null;
+  emg_queue_depth?: number | null;
 }
 
 export interface WifiScanProgressPayload {
@@ -638,14 +648,24 @@ function categorizeParsedData(parsed: any): ParsedBleMessage {
         fw: String(parsed.fw || ''),
         protocol: Number(parsed.protocol ?? CURRENT_PROTOCOL_VERSION),
         model: String(parsed.model || ''),
+        hw_rev: parsed.hw_rev !== undefined ? String(parsed.hw_rev) : undefined,
         device_id: String(parsed.device_id || ''),
         radar_status: (parsed.radar_status === 'FAULT' ? 'FAULT' : 'OK') as 'OK' | 'FAULT',
+        radar_state: parsed.radar_state !== undefined ? String(parsed.radar_state) : undefined,
         mic_status: (parsed.mic_status === 'FAULT' ? 'FAULT' : 'OK') as 'OK' | 'FAULT',
+        voice_inference: parsed.voice_inference !== undefined ? String(parsed.voice_inference) : undefined,
+        speaker_diag: parsed.speaker_diag !== undefined ? String(parsed.speaker_diag) : undefined,
         sensors_ok:
           parsed.sensors_ok !== undefined
             ? Boolean(parsed.sensors_ok)
             : parsed.radar_status !== 'FAULT' && parsed.mic_status !== 'FAULT',
         rssi: parsed.rssi !== undefined ? Number(parsed.rssi) : undefined,
+        battery_pct: parsed.battery_pct === null ? null : typeof parsed.battery_pct === 'number' ? parsed.battery_pct : undefined,
+        battery_mv: parsed.battery_mv === null ? null : typeof parsed.battery_mv === 'number' ? parsed.battery_mv : undefined,
+        charging: parsed.charging === null ? null : typeof parsed.charging === 'boolean' ? parsed.charging : undefined,
+        power_source: parsed.power_source !== undefined ? String(parsed.power_source) : undefined,
+        reset_reason: parsed.reset_reason === null ? null : parsed.reset_reason !== undefined ? String(parsed.reset_reason) : undefined,
+        emg_queue_depth: parsed.emg_queue_depth === null ? null : typeof parsed.emg_queue_depth === 'number' ? parsed.emg_queue_depth : undefined,
       },
       raw: parsed,
     };

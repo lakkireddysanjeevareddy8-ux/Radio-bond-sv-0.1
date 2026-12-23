@@ -1614,7 +1614,7 @@ export class BluetoothService {
         radarStatus: radarSt,
         micStatus: micSt,
         voiceInferenceStatus: hb.voice_inference === 'ACTIVE' ? 'ACTIVE' : 'DISABLED',
-        speakerStatus: curHealth?.speakerStatus || 'UNSUPPORTED',
+        speakerStatus: (hb.speaker_diag || parsed.speaker_diag || curHealth?.speakerStatus || 'UNSUPPORTED') as any,
         buzzerStatus: 'OK',
         sensorsOk: hb.sensors_ok !== undefined ? Boolean(hb.sensors_ok) : (radarSt === 'OK'),
         wifiStatus: (hb.wifi_state === 'CONNECTED' || parsed.wifi_state === 'CONNECTED') ? 'CONNECTED' : 'OFFLINE',
