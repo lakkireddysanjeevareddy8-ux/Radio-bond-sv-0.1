@@ -47,6 +47,7 @@ export interface DevicePlacement {
 export interface FixtureLayout {
   toilet: { wall: DoorWall; offsetRatio: number };
   basin: { wall: DoorWall; offsetRatio: number };
+  mirror?: { wall: DoorWall; offsetRatio: number };
   shower: { wall: DoorWall; corner: 'TOP_LEFT' | 'TOP_RIGHT' | 'BOTTOM_LEFT' | 'BOTTOM_RIGHT'; size: number };
 }
 
@@ -61,6 +62,8 @@ export interface RadarCoverageReport {
   overallScore: number;        // 0 to 100
   recommendationNote: string;
   warningNote?: string;
+  coverageIsEstimated?: boolean;
+  physicallyTested?: boolean;
 }
 
 export interface RecommendedPlacement {

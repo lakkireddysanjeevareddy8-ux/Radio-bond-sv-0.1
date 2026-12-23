@@ -24,6 +24,7 @@ import { AboutDeviceScreen } from '../screens/AboutDeviceScreen';
 import { FirmwareUpdateScreen } from '../screens/FirmwareUpdateScreen';
 import { SafetySetupScreen } from '../screens/SafetySetupScreen';
 import { BathroomDesignerScreen } from '../screens/BathroomDesignerScreen';
+import { SmartSenseWizardScreen } from '../screens/SmartSenseWizardScreen';
 import { HardwareDiagnosticsScreen } from '../screens/HardwareDiagnosticsScreen';
 import { EmergencyAlertSettingsScreen } from '../screens/EmergencyAlertSettingsScreen';
 import { colors } from '../utils/theme';
@@ -279,6 +280,15 @@ export const AppNavigator = () => {
                 headerShown: false,
                 title: '3D Bathroom Designer',
                 headerTitle: '3D Bathroom Designer',
+              }}
+            />
+            <Stack.Screen
+              name="SmartSenseWizard"
+              component={SmartSenseWizardScreen}
+              options={{
+                headerShown: false,
+                title: 'SmartSense Calibration Wizard',
+                headerTitle: 'SmartSense Calibration Wizard',
               }}
             />
             <Stack.Screen

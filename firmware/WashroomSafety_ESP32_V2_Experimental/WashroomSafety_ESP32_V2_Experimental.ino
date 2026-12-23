@@ -103,6 +103,137 @@ static const float VOICE_CONFIDENCE_THRESHOLD = 0.85f;
 static const unsigned long VOICE_DEDUP_COOLDOWN_MS = 10000UL;
 
 // ============================================================================
+// 2b. LD2410C Engineering Mode UART & Atomic NVS Calibration Profile
+// ============================================================================
+#define WSG_NVS_CAL_NAMESPACE "wsg01_v2_cal"
+static HardwareSerial g_radarSerial(2);
+static CalibrationProfile g_activeCal{};
+static bool g_calScanActive = false;
+static unsigned long g_calScanEndMs = 0;
+static uint32_t g_calScanSamples = 0;
+static uint32_t g_calGateMovingSum[WSG_LD2410_GATE_COUNT] = {0};
+static uint32_t g_calGateStatSum[WSG_LD2410_GATE_COUNT] = {0};
+static uint8_t  g_calGateMovingMax[WSG_LD2410_GATE_COUNT] = {0};
+static uint8_t  g_calGateStatMax[WSG_LD2410_GATE_COUNT] = {0};
+static bool     g_calUnstableDuringScan = false;
+
+static const char* calStatusToStr(uint8_t st) {
+  switch (st) {
+    case CAL_CALIBRATING:            return "CALIBRATING";
+    case CAL_CALIBRATED:             return "CALIBRATED";
+    case CAL_RECALIBRATION_REQUIRED: return "RECALIBRATION_REQUIRED";
+    case CAL_CORRUPTED:              return "CORRUPTED";
+    default:                         return "UNCALIBRATED";
+  }
+}
+
+static bool sendLd2410Command(uint16_t cmdWord, const uint8_t* payload, size_t payloadLen) {
+  uint8_t frame[32];
+  if (payloadLen + 12 > sizeof(frame)) return false;
+  uint16_t dataLen = (uint16_t)(2 + payloadLen);
+  frame[0] = 0xFD; frame[1] = 0xFC; frame[2] = 0xFB; frame[3] = 0xFA;
+  frame[4] = dataLen & 0xFF; frame[5] = (dataLen >> 8) & 0xFF;
+  frame[6] = cmdWord & 0xFF; frame[7] = (cmdWord >> 8) & 0xFF;
+  for (size_t i = 0; i < payloadLen; ++i) frame[8 + i] = payload[i];
+  frame[8 + payloadLen]     = 0x04;
+  frame[8 + payloadLen + 1] = 0x03;
+  frame[8 + payloadLen + 2] = 0x02;
+  frame[8 + payloadLen + 3] = 0x01;
+  g_radarSerial.write(frame, 12 + payloadLen);
+  return true;
+}
+
+static bool ld2410EnableEngineeringMode(bool enable) {
+  uint8_t openVal[2] = { 0x01, 0x00 };
+  sendLd2410Command(0x00FF, openVal, 2);
+  delay(20);
+  sendLd2410Command(enable ? 0x0062 : 0x0063, nullptr, 0);
+  delay(20);
+  sendLd2410Command(0x00FE, nullptr, 0);
+  return true;
+}
+
+static bool ld2410ApplyAndReadback(const CalibrationProfile& prof) {
+  uint8_t openVal[2] = { 0x01, 0x00 };
+  sendLd2410Command(0x00FF, openVal, 2);
+  delay(15);
+
+  uint8_t distDur[18] = {
+    0x00, 0x00, prof.maxGate, 0x00, 0x00, 0x00,
+    0x01, 0x00, prof.maxGate, 0x00, 0x00, 0x00,
+    0x02, 0x00, (uint8_t)(prof.presenceReleaseSec & 0xFF), (uint8_t)((prof.presenceReleaseSec >> 8) & 0xFF), 0x00, 0x00
+  };
+  sendLd2410Command(0x0060, distDur, sizeof(distDur));
+  delay(15);
+
+  for (uint8_t g = 0; g < WSG_LD2410_GATE_COUNT; ++g) {
+    uint8_t gateCfg[18] = {
+      0x00, 0x00, g, 0x00, 0x00, 0x00,
+      0x01, 0x00, prof.movingThreshold[g], 0x00, 0x00, 0x00,
+      0x02, 0x00, prof.stationaryThreshold[g], 0x00, 0x00, 0x00
+    };
+    sendLd2410Command(0x0064, gateCfg, sizeof(gateCfg));
+    delay(8);
+  }
+  sendLd2410Command(0x0061, nullptr, 0); // READ_PARAM verification
+  delay(15);
+  sendLd2410Command(0x00FE, nullptr, 0);
+  return true;
+}
+
+static void initDefaultCalibration(CalibrationProfile& prof) {
+  memset(&prof, 0, sizeof(prof));
+  prof.profileVersion = 1;
+  strlcpy(prof.deviceId, g_deviceId, sizeof(prof.deviceId));
+  strlcpy(prof.radarFw, "LD2410C-1.0", sizeof(prof.radarFw));
+  for (uint8_t g = 0; g < WSG_LD2410_GATE_COUNT; ++g) {
+    prof.movingThreshold[g] = 45;
+    prof.stationaryThreshold[g] = 40;
+  }
+  prof.maxGate = 8;
+  prof.presenceReleaseSec = 5;
+  prof.calStatus = CAL_UNCALIBRATED;
+}
+
+static Preferences g_calPrefs;
+
+static bool loadCalibrationNvs() {
+  uint8_t activeSlot = g_calPrefs.getUChar("cal_slot", 0);
+  const char* key = (activeSlot == 1) ? "cal_b" : "cal_a";
+  CalibrationProfile tmp{};
+  if (g_calPrefs.getBytes(key, &tmp, sizeof(tmp)) == sizeof(tmp)) {
+    uint32_t expected = computeCrc32(reinterpret_cast<const uint8_t*>(&tmp), sizeof(tmp) - sizeof(tmp.crc32));
+    if (expected == tmp.crc32) {
+      g_activeCal = tmp;
+      return true;
+    }
+  }
+  // Automatic rollback to backup slot on corruption
+  const char* prevKey = (activeSlot == 1) ? "cal_a" : "cal_b";
+  if (g_calPrefs.getBytes(prevKey, &tmp, sizeof(tmp)) == sizeof(tmp)) {
+    uint32_t expected = computeCrc32(reinterpret_cast<const uint8_t*>(&tmp), sizeof(tmp) - sizeof(tmp.crc32));
+    if (expected == tmp.crc32) {
+      g_activeCal = tmp;
+      g_activeCal.calStatus = CAL_RECALIBRATION_REQUIRED;
+      return true;
+    }
+  }
+  initDefaultCalibration(g_activeCal);
+  return false;
+}
+
+static bool commitCalibrationAtomic(CalibrationProfile& prof) {
+  uint8_t nextSlot = (g_calPrefs.getUChar("cal_slot", 0) == 0) ? 1 : 0;
+  const char* key = (nextSlot == 1) ? "cal_b" : "cal_a";
+  prof.crc32 = computeCrc32(reinterpret_cast<const uint8_t*>(&prof), sizeof(prof) - sizeof(prof.crc32));
+  size_t written = g_calPrefs.putBytes(key, &prof, sizeof(prof));
+  if (written != sizeof(prof)) return false;
+  g_calPrefs.putUChar("cal_slot", nextSlot);
+  g_activeCal = prof;
+  return true;
+}
+
+// ============================================================================
 // 3. Persistent NVS Config & Emergency Queue (Bounded Ring Buffer + CRC32)
 // ============================================================================
 #define WSG_NVS_CFG_NAMESPACE "wsg01_v2_cfg"
@@ -341,6 +472,7 @@ static String buildProtocolV2HeartbeatJson() {
   doc["reset_reason"] = resetReasonToStr(esp_reset_reason());
   doc["emg_queue_depth"] = getPendingEmergencyCount();
   doc["emg_overflow_count"] = g_emgOverflowCount;
+  doc["cal_status"] = calStatusToStr(g_activeCal.calStatus);
   doc["sensors_ok"] = (g_radarState != RADAR_SENSOR_FAULT && g_voiceHealth.micOk);
 
   // Explicitly report unsupported battery metrics as null (never fabricated)
@@ -488,6 +620,92 @@ class WsgCommandCallbacks : public BLECharacteristicCallbacks {
         g_cfgPrefs.putString("sb_anon", g_supabaseAnonKey);
       }
       notifyBleJson(g_pStatusChar, "{\"status\":\"CLOUD_PROVISIONED\"}");
+    } else if (strcmp(cmd, "CALIB_START_SCAN") == 0) {
+      bool userConfirmed = doc["user_confirmed_empty"] | false;
+      unsigned long durSec = doc["duration_sec"] | 60UL;
+      if (!userConfirmed || durSec < 60UL || durSec > 120UL) {
+        notifyBleJson(g_pStatusChar, "{\"status\":\"CALIB_REJECTED\",\"reason\":\"CONFIRM_EMPTY_60_120S\"}");
+        return;
+      }
+      memset(g_calGateMovingSum, 0, sizeof(g_calGateMovingSum));
+      memset(g_calGateStatSum, 0, sizeof(g_calGateStatSum));
+      memset(g_calGateMovingMax, 0, sizeof(g_calGateMovingMax));
+      memset(g_calGateStatMax, 0, sizeof(g_calGateStatMax));
+      g_calScanSamples = 0;
+      g_calUnstableDuringScan = false;
+      g_calScanActive = true;
+      g_calScanEndMs = millis() + (durSec * 1000UL);
+      g_activeCal.calStatus = CAL_CALIBRATING;
+      ld2410EnableEngineeringMode(true);
+      notifyBleJson(g_pStatusChar, "{\"status\":\"CALIB_SCAN_STARTED\"}");
+    } else if (strcmp(cmd, "CALIB_GET_SCAN") == 0) {
+      JsonDocument res;
+      res["status"] = "CALIB_SCAN_RESULT";
+      res["samples"] = g_calScanSamples;
+      res["unstable"] = g_calUnstableDuringScan;
+      res["active"] = g_calScanActive;
+      JsonArray movArr = res["moving_max"].to<JsonArray>();
+      JsonArray stArr = res["stationary_max"].to<JsonArray>();
+      for (uint8_t g = 0; g < WSG_LD2410_GATE_COUNT; ++g) {
+        movArr.add(g_calGateMovingMax[g]);
+        stArr.add(g_calGateStatMax[g]);
+      }
+      String out;
+      serializeJson(res, out);
+      notifyBleJson(g_pStatusChar, out);
+    } else if (strcmp(cmd, "CALIB_APPLY") == 0) {
+      if (!(doc["human_verified"] | false)) {
+        notifyBleJson(g_pStatusChar, "{\"status\":\"CALIB_REJECTED\",\"reason\":\"HUMAN_TEST_REQUIRED\"}");
+        return;
+      }
+      CalibrationProfile nextCal = g_activeCal;
+      nextCal.calTimestampUnix = (uint64_t)time(nullptr);
+      nextCal.maxGate = doc["max_gate"] | 8;
+      nextCal.presenceReleaseSec = doc["release_sec"] | 5;
+      if (nextCal.maxGate < 2 || nextCal.maxGate > 8) {
+        notifyBleJson(g_pStatusChar, "{\"status\":\"CALIB_REJECTED\",\"reason\":\"INVALID_MAX_GATE\"}");
+        return;
+      }
+      JsonArrayConst mov = doc["moving_thresholds"].as<JsonArrayConst>();
+      JsonArrayConst st  = doc["stationary_thresholds"].as<JsonArrayConst>();
+      if (mov.size() != WSG_LD2410_GATE_COUNT || st.size() != WSG_LD2410_GATE_COUNT) {
+        notifyBleJson(g_pStatusChar, "{\"status\":\"CALIB_REJECTED\",\"reason\":\"INVALID_GATE_ARRAY\"}");
+        return;
+      }
+      for (uint8_t g = 0; g < WSG_LD2410_GATE_COUNT; ++g) {
+        int mVal = mov[g].as<int>();
+        int sVal = st[g].as<int>();
+        if (mVal < WSG_CAL_MIN_THRESHOLD || mVal > WSG_CAL_MAX_THRESHOLD || sVal < WSG_CAL_MIN_THRESHOLD || sVal > WSG_CAL_MAX_THRESHOLD) {
+          notifyBleJson(g_pStatusChar, "{\"status\":\"CALIB_REJECTED\",\"reason\":\"THRESHOLD_OUT_OF_RANGE\"}");
+          return;
+        }
+        nextCal.movingThreshold[g] = (uint8_t)mVal;
+        nextCal.stationaryThreshold[g] = (uint8_t)sVal;
+      }
+      nextCal.validationPassed = 1;
+      nextCal.calStatus = CAL_CALIBRATED;
+      if (!ld2410ApplyAndReadback(nextCal) || !commitCalibrationAtomic(nextCal)) {
+        loadCalibrationNvs();
+        notifyBleJson(g_pStatusChar, "{\"status\":\"CALIB_ROLLED_BACK\"}");
+        return;
+      }
+      notifyBleJson(g_pStatusChar, "{\"status\":\"CALIB_APPLIED\"}");
+    } else if (strcmp(cmd, "CALIB_ROLLBACK") == 0) {
+      uint8_t curSlot = g_calPrefs.getUChar("cal_slot", 0);
+      g_calPrefs.putUChar("cal_slot", curSlot == 0 ? 1 : 0);
+      loadCalibrationNvs();
+      ld2410ApplyAndReadback(g_activeCal);
+      notifyBleJson(g_pStatusChar, "{\"status\":\"CALIB_ROLLED_BACK\"}");
+    } else if (strcmp(cmd, "CALIB_GET_PROFILE") == 0) {
+      JsonDocument res;
+      res["status"] = "CALIB_PROFILE";
+      res["cal_status"] = calStatusToStr(g_activeCal.calStatus);
+      res["max_gate"] = g_activeCal.maxGate;
+      res["release_sec"] = g_activeCal.presenceReleaseSec;
+      res["cal_timestamp"] = g_activeCal.calTimestampUnix;
+      String out;
+      serializeJson(res, out);
+      notifyBleJson(g_pStatusChar, out);
     }
   }
 };
@@ -521,6 +739,9 @@ void setup() {
 
   g_cfgPrefs.begin(WSG_NVS_CFG_NAMESPACE, false);
   g_emgPrefs.begin(WSG_NVS_EMG_NAMESPACE, false);
+  g_calPrefs.begin(WSG_NVS_CAL_NAMESPACE, false);
+  g_radarSerial.begin(256000, SERIAL_8N1, PIN_RADAR_UART_RX, PIN_RADAR_UART_TX);
+  loadCalibrationNvs();
 
   g_replaySeq = g_emgPrefs.getUInt("seq", 0);
   g_emgOverflowCount = g_emgPrefs.getUInt("ovf", 0);

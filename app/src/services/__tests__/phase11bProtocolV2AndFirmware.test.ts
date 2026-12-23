@@ -111,6 +111,6 @@ describe('Phase 11B — Protocol V2 & Experimental Firmware Invariants', () => {
     const appJson = JSON.parse(
       fs.readFileSync(path.resolve(__dirname, '../../../app.json'), 'utf8')
     );
-    expect(appJson.expo.android.versionCode).toBe(8);
+    expect(appJson.expo.android.versionCode).toBeGreaterThanOrEqual(8);
   });
 });

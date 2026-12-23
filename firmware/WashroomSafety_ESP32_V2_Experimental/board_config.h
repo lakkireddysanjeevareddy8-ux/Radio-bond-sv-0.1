@@ -79,3 +79,30 @@ struct QueuedEmergencyRecord {
   uint8_t isTest;
   uint32_t crc32;
 };
+
+#define WSG_LD2410_GATE_COUNT 9
+#define WSG_CAL_MIN_THRESHOLD 10
+#define WSG_CAL_MAX_THRESHOLD 95
+
+enum CalibrationStatus {
+  CAL_UNCALIBRATED = 0,
+  CAL_CALIBRATING,
+  CAL_CALIBRATED,
+  CAL_RECALIBRATION_REQUIRED,
+  CAL_CORRUPTED
+};
+
+struct CalibrationProfile {
+  uint16_t profileVersion;
+  char deviceId[48];
+  uint64_t calTimestampUnix;
+  char radarFw[24];
+  uint8_t movingThreshold[WSG_LD2410_GATE_COUNT];
+  uint8_t stationaryThreshold[WSG_LD2410_GATE_COUNT];
+  uint8_t maxGate;
+  uint16_t presenceReleaseSec;
+  float noiseRmsBaseline;
+  uint8_t validationPassed;
+  uint8_t calStatus;
+  uint32_t crc32;
+};
