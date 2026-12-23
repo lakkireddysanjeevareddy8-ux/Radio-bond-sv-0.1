@@ -288,8 +288,8 @@ jobs:
           cp firmware/WashroomSafety_ESP32/WashroomSafety_ESP32.ino /tmp/wsg-v1-sketch/WashroomSafety_ESP32/
           # Report V1 prototype compile result honestly without blocking V2 experimental targets
           compile_target "v1-prototype-esp32" "esp32:esp32:esp32" "/tmp/wsg-v1-sketch/WashroomSafety_ESP32" || echo "v1-prototype-esp32: FAILED (pre-existing V1 sketch errors; see v1-prototype-esp32/build.log)" | tee -a firmware-artifacts/compile-summary.txt
-          compile_target "v2-experimental-esp32" "esp32:esp32:esp32" "firmware/WashroomSafety_ESP32_V2_Experimental"
-          compile_target "v2-experimental-esp32s3" "esp32:esp32:esp32s3" "firmware/WashroomSafety_ESP32_V2_Experimental"
+          compile_target "v2-experimental-esp32" "esp32:esp32:esp32:PartitionScheme=min_spiffs" "firmware/WashroomSafety_ESP32_V2_Experimental"
+          compile_target "v2-experimental-esp32s3" "esp32:esp32:esp32s3:FlashSize=8M,PartitionScheme=default_8MB" "firmware/WashroomSafety_ESP32_V2_Experimental"
 
           cp firmware/WashroomSafety_ESP32_V2_Experimental/dependency_manifest.json firmware-artifacts/
           (cd firmware-artifacts && find . -type f \( -name "*.bin" -o -name "*.elf" -o -name "*.map" \) -print0 | sort -z | xargs -0 sha256sum > sha256sums.txt)

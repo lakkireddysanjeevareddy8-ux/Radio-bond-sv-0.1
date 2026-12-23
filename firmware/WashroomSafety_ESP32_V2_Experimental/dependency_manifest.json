@@ -14,7 +14,7 @@
       "fqbn": "esp32:esp32:esp32",
       "hw_rev": "WSG-01-REV1",
       "flash_size": "4MB",
-      "partition_scheme": "default"
+      "partition_scheme": "min_spiffs"
     },
     {
       "name": "esp32-s3-custom-pcb",
