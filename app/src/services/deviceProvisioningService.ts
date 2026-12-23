@@ -37,8 +37,11 @@ export class DeviceProvisioningService {
    */
   public static async checkCloudConnectivity(timeoutMs: number = 3500): Promise<boolean> {
     try {
-      const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://xobasrolmpmvrnjcikcq.supabase.co';
-      const supabaseKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+      const supabaseUrl = (process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim();
+      const supabaseKey = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+      if (!supabaseUrl || !supabaseKey) {
+        return false;
+      }
       const controller = new AbortController();
       const tid = setTimeout(() => controller.abort(), timeoutMs);
       const resp = await fetch(`${supabaseUrl.replace(/\/$/, '')}/rest/v1/`, {

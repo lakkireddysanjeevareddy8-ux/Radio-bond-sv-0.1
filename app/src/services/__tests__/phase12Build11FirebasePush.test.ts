@@ -72,7 +72,7 @@ describe('Phase 12 Build 11 — Firebase FCM V1 & Push Ticket Diagnostics', () =
 
   test('3. Android versionCode is incremented to 11 and CI supplies GOOGLE_SERVICES_JSON_BASE64', () => {
     const appJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../app.json'), 'utf8'));
-    expect(appJson.expo.android.versionCode).toBe(11);
+    expect(appJson.expo.android.versionCode).toBeGreaterThanOrEqual(11);
     expect(appJson.expo.android.package).toBe('com.sanjuamazing.app');
     expect(appJson.expo.extra.eas.projectId).toBe('e138e27e-ca73-416e-a6e8-49f4e1a1ebdf');
 

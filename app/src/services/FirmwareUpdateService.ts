@@ -25,11 +25,15 @@ export interface FirmwareRelease {
   published_at?: string;
 }
 
+const DEFAULT_FIRMWARE_BASE = (process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim().replace(/\/$/, '');
+
 export const DEFAULT_FALLBACK_RELEASE: FirmwareRelease = {
   version: '1.3.0',
   fw: 'v1.3.0-esp32',
   protocol: 1,
-  url: 'https://xobasrolmpmvrnjcikcq.supabase.co/storage/v1/object/public/firmware/wsg01_v1.3.0.bin',
+  url: DEFAULT_FIRMWARE_BASE
+    ? `${DEFAULT_FIRMWARE_BASE}/storage/v1/object/public/firmware/wsg01_v1.3.0.bin`
+    : '',
   sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
   supported_hardware_revisions: ['WSG-01-REV1', 'WSG-01-REV2'],
   rollback_protected: true,

@@ -186,6 +186,8 @@ describe('WSG-01 Hardware Integration Suite', () => {
       globalThis.fetch = jest.fn().mockResolvedValue({
         status: 200,
       } as any);
+      process.env.EXPO_PUBLIC_SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL || 'https://nygtmrtanrdczvaponvf.supabase.co';
+      process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || 'test-anon-key';
       const cloudConnected = await DeviceProvisioningService.checkCloudConnectivity(1000);
       expect(cloudConnected).toBe(true);
 

@@ -39,7 +39,7 @@ import { EmergencyContactService } from '../services/EmergencyContactService';
 import { sentryService } from '../services/sentryService';
 import { BatteryOptimizationService } from '../services/BatteryOptimizationService';
 import { BiometricAuthService } from '../services/BiometricAuthService';
-import { APP_VERSION_STRING, APP_DETAILS } from '../utils/version';
+import { APP_VERSION_STRING, APP_DETAILS, BACKEND_ENVIRONMENT_INFO } from '../utils/version';
 import {
   Pencil,
   Save,
@@ -1585,6 +1585,15 @@ export const SettingsScreen: React.FC = () => {
           <View style={styles.aboutRow}>
             <Text style={styles.aboutLabel}>Package ID</Text>
             <Text style={styles.aboutValueMonospace}>com.sanjuamazing.app</Text>
+          </View>
+
+          <View style={styles.divider} />
+
+          <View style={styles.aboutRow}>
+            <Text style={styles.aboutLabel}>Backend Environment</Text>
+            <Text style={styles.aboutValueMonospace}>
+              {BACKEND_ENVIRONMENT_INFO.environment.toUpperCase()} • {BACKEND_ENVIRONMENT_INFO.supabaseHost}
+            </Text>
           </View>
 
           <View style={styles.divider} />

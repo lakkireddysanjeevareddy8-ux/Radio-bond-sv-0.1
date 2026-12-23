@@ -211,11 +211,19 @@ jobs:
       - name: Compile Native Kotlin & Assemble Self-Contained Debug APK
         working-directory: app/android
         env:
-          EXPO_PUBLIC_SUPABASE_URL: ${{ github.event.inputs.supabase_url || 'https://xobasrolmpmvrnjcikcq.supabase.co' }}
-          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ github.event.inputs.supabase_anon_key || 'sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI' }}
+          EXPO_PUBLIC_SUPABASE_URL: ${{ github.event.inputs.supabase_url || vars.STAGING_SUPABASE_URL }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ github.event.inputs.supabase_anon_key || vars.STAGING_SUPABASE_ANON_KEY }}
           SENTRY_DISABLE_AUTO_UPLOAD: 'true'
         run: |
           set -eEuo pipefail
+          if [ -z "${EXPO_PUBLIC_SUPABASE_URL:-}" ] || [ -z "${EXPO_PUBLIC_SUPABASE_ANON_KEY:-}" ]; then
+            echo "::error::EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY must be set (no silent production fallback)."
+            exit 1
+          fi
+          if [ "${GITHUB_REF_NAME:-}" != "main" ] && echo "$EXPO_PUBLIC_SUPABASE_URL" | grep -q "xobasrolmpmvrnjcikcq"; then
+            echo "::error::Non-main branch cannot silently build against production Supabase xobasrolmpmvrnjcikcq!"
+            exit 1
+          fi
           mkdir -p ../../ci-logs
           trap 'ERR_TAIL=$(tail -n 35 ../../ci-logs/android-gradle.log 2>/dev/null | tr "\n" " "); echo "::error title=Android Gradle Build Failure::$ERR_TAIL"' ERR
           if ! ./gradlew :app:compileDebugKotlin :app:assembleDebug --no-daemon --stacktrace 2>&1 | tee ../../ci-logs/android-gradle.log; then
@@ -231,10 +239,17 @@ jobs:
           sha256sum "$APK" | tee ci-logs/apk-sha256.txt
           ls -lh "$APK" | tee -a ci-logs/apk-sha256.txt
 
-          # Verify embedded Hermes JS bundle & audio siren resources
+          # Verify embedded Hermes JS bundle, backend URL & audio siren resources
           unzip -l "$APK" | tee ci-logs/apk-contents.txt
           grep -q "assets/index.android.bundle" ci-logs/apk-contents.txt
           unzip -p "$APK" "assets/index.android.bundle" | grep -aq "beginStartupAttempt"
+          if [ "${GITHUB_REF_NAME:-}" != "main" ]; then
+            unzip -p "$APK" "assets/index.android.bundle" | grep -aq "nygtmrtanrdczvaponvf.supabase.co"
+            if unzip -p "$APK" "assets/index.android.bundle" | grep -aq "xobasrolmpmvrnjcikcq.supabase.co"; then
+              echo "::error::Staging APK bundle still contains production URL xobasrolmpmvrnjcikcq.supabase.co!"
+              exit 1
+            fi
+          fi
           grep -q "res/raw/wsg_siren.wav" ci-logs/apk-contents.txt
           grep -q "res/raw/emergency_siren.wav" ci-logs/apk-contents.txt
 
