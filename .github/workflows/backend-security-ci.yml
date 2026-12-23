@@ -167,17 +167,32 @@ jobs:
       - name: Install Node Dependencies
         working-directory: app
         run: npm ci
-      - name: Supply Firebase Android Config (if configured in GitHub Secrets)
+      - name: Supply & Validate Firebase Android Config (Required)
         working-directory: app
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
-          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > google-services.json
-            echo "Supplied app/google-services.json from GitHub Secrets (redacted)."
-          else
-            echo "Note: GOOGLE_SERVICES_JSON_BASE64 secret not set; building without google-services.json."
+          set -eEuo pipefail
+          if [ -z "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "::error::GOOGLE_SERVICES_JSON_BASE64 secret is missing!"
+            exit 1
           fi
+          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > google-services.json
+          node -e "
+            const fs = require('fs');
+            const gs = JSON.parse(fs.readFileSync('google-services.json', 'utf8'));
+            const pid = gs?.project_info?.project_id;
+            const pkgs = (gs?.client || []).map(c => c?.client_info?.android_client_info?.package_name);
+            if (pid !== 'project-1a27bcbf-5ccc-437c-977') {
+              console.error('Firebase project_id mismatch:', pid);
+              process.exit(1);
+            }
+            if (!pkgs.includes('com.sanjuamazing.app')) {
+              console.error('Android package mismatch:', pkgs);
+              process.exit(1);
+            }
+            console.log('Validated google-services.json for', pid, 'com.sanjuamazing.app');
+          "
       - name: Generate Android Project (Expo Prebuild x2 Idempotency Check)
         working-directory: app
         env:
@@ -250,6 +265,9 @@ jobs:
           grep -q "USE_FULL_SCREEN_INTENT" ci-logs/apk-manifest.txt
           grep -q "POST_NOTIFICATIONS" ci-logs/apk-manifest.txt
           grep -q "FOREGROUND_SERVICE_CONNECTED_DEVICE" ci-logs/apk-manifest.txt
+          grep -q "FirebaseInitProvider" ci-logs/apk-manifest.txt
+          "$AAPT2" dump resources "$APK" | grep -E "google_app_id|gcm_defaultSenderId|project_id" | tee ci-logs/apk-firebase-resources.txt
+          grep -q "google_app_id" ci-logs/apk-firebase-resources.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -132,7 +132,12 @@ describe('Phase 6C: Live Emergency Notification Integration, Token Hygiene & Sch
 
     expect(appJson?.expo?.android?.package).toBe('com.sanjuamazing.app');
     expect(appJson?.expo?.extra?.eas?.projectId).toBe('e138e27e-ca73-416e-a6e8-49f4e1a1ebdf');
-    expect(fs.existsSync(path.join(repoRoot, 'app/google-services.json'))).toBe(false);
+    const gsPath = path.join(repoRoot, 'app/google-services.json');
+    if (fs.existsSync(gsPath)) {
+      const gs = JSON.parse(fs.readFileSync(gsPath, 'utf8'));
+      expect(gs?.project_info?.project_id).toBe('project-1a27bcbf-5ccc-437c-977');
+      expect(gs?.private_key).toBeUndefined();
+    }
     expect(fs.existsSync(path.join(repoRoot, 'app/android/app/google-services.json'))).toBe(false);
   });
 });
