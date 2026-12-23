@@ -6,6 +6,15 @@ on:
   push:
     branches: ['phase-*']
   workflow_dispatch:
+    inputs:
+      supabase_url:
+        description: 'Optional Supabase URL override (e.g. staging)'
+        required: false
+        default: 'https://xobasrolmpmvrnjcikcq.supabase.co'
+      supabase_anon_key:
+        description: 'Optional Supabase anon/publishable key override'
+        required: false
+        default: 'sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI'
 
 jobs:
   mobile-unit-and-typecheck:
@@ -172,8 +181,8 @@ jobs:
       - name: Compile Native Kotlin & Assemble Self-Contained Debug APK
         working-directory: app/android
         env:
-          EXPO_PUBLIC_SUPABASE_URL: https://xobasrolmpmvrnjcikcq.supabase.co
-          EXPO_PUBLIC_SUPABASE_ANON_KEY: sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI
+          EXPO_PUBLIC_SUPABASE_URL: ${{ github.event.inputs.supabase_url || 'https://xobasrolmpmvrnjcikcq.supabase.co' }}
+          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ github.event.inputs.supabase_anon_key || 'sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI' }}
           SENTRY_DISABLE_AUTO_UPLOAD: 'true'
         run: |
           set -eEuo pipefail

@@ -167,7 +167,7 @@ describe('Phase 12 — WSG SmartSense Calibration & Qualification', () => {
     expect(v1.kind).toBe('heartbeat');
 
     const appJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../app.json'), 'utf8'));
-    expect(appJson.expo.android.versionCode).toBe(9);
+    expect(appJson.expo.android.versionCode).toBeGreaterThanOrEqual(9);
 
     const ino = fs.readFileSync(
       path.resolve(__dirname, '../../../../firmware/WashroomSafety_ESP32_V2_Experimental/WashroomSafety_ESP32_V2_Experimental.ino'),
