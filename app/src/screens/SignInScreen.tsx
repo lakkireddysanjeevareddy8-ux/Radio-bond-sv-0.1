@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Mail, KeyRound, ArrowRight, ArrowLeft, CheckCircle2, AlertCircle, RefreshCw, Shield } from 'lucide-react-native';
 import { colors, spacing, borderRadius } from '../utils/theme';
 import { supabase } from '../services/supabaseClient';
+import { classifySignInOtpError } from '../utils/authErrorUtils';
 import { useAppStore } from '../store/useAppStore';
 import { useDeviceStore } from '../store/useDeviceStore';
 import { CaregiverInvitationService } from '../services/CaregiverInvitationService';
@@ -62,13 +63,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
       });
 
       if (error) {
-        if (error.message.toLowerCase().includes('rate limit')) {
-          setErrorMessage('Too many requests. Please wait a minute before requesting another code.');
-        } else if (error.message.toLowerCase().includes('invalid')) {
-          setErrorMessage('Please enter a valid email address.');
-        } else {
-          setErrorMessage(error.message || 'Failed to send verification code.');
-        }
+        setErrorMessage(classifySignInOtpError(error));
       } else {
         setStep('OTP');
         setSuccessMessage(`A 6-digit verification code was sent to ${trimmedEmail}.`);

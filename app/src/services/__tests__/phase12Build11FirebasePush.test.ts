@@ -25,6 +25,7 @@ jest.mock('../supabaseClient', () => ({
 }));
 
 import { EmergencyPushService } from '../EmergencyPushService';
+import { classifySignInOtpError } from '../../utils/authErrorUtils';
 
 describe('Phase 12 Build 11 — Firebase FCM V1 & Push Ticket Diagnostics', () => {
   test('1. Validates google-services.json project_id and Android package', () => {
@@ -81,5 +82,14 @@ describe('Phase 12 Build 11 — Firebase FCM V1 & Push Ticket Diagnostics', () =
       'utf8'
     );
     expect(ciYaml).toContain('GOOGLE_SERVICES_JSON_BASE64');
+  });
+
+  test('4. classifySignInOtpError never masks API key or SMTP errors as invalid email', () => {
+    expect(classifySignInOtpError({ message: 'Invalid API key', status: 401 })).toContain('API key');
+    expect(classifySignInOtpError({ message: 'Error sending confirmation email', status: 500 })).toContain('SMTP');
+    expect(classifySignInOtpError({ message: 'Email rate limit exceeded', status: 429 })).toContain('Too many requests');
+    expect(classifySignInOtpError({ message: 'Unable to validate email address: invalid format', status: 400 })).toBe(
+      'Please enter a valid email address.'
+    );
   });
 });

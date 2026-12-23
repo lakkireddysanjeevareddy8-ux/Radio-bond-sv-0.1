@@ -48,6 +48,7 @@ export class DeviceProvisioningService {
         method: 'GET',
         headers: {
           apikey: supabaseKey,
+          Authorization: `Bearer ${supabaseKey}`,
         },
         signal: controller.signal,
       });
