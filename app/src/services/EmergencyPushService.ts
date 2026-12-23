@@ -13,6 +13,7 @@ import { logger } from '../utils/logger';
 class EmergencyPushServiceClass {
   private processedEventIds: Set<string> = new Set<string>();
   private handsetDeliveryReceipts: HandsetDeliveryReceipt[] = [];
+  private pushTicketDiagnostics: PushTicketDiagnostic[] = [];
   private onEmergencyReceivedCallback?: (event: EmergencyEvent) => void;
   private tokenRefreshSub: any = null;
   private lastDiagnosticCode: PushRegistrationFailureCode = 'NONE';
@@ -677,6 +678,80 @@ class EmergencyPushServiceClass {
       return { success: false, error: err?.message || 'Unable to trigger local test notification.' };
     }
   }
+
+  public recordPushTicketDiagnostic(ticket: PushTicketDiagnostic): void {
+    this.pushTicketDiagnostics = [
+      ...this.pushTicketDiagnostics.filter((t) => t.ticketId !== ticket.ticketId),
+      ticket,
+    ].slice(-50);
+  }
+
+  public getPushTicketDiagnostics(): PushTicketDiagnostic[] {
+    return [...this.pushTicketDiagnostics];
+  }
+
+  /**
+   * Fetch Expo push receipts for dispatched ticket IDs and deactivate DeviceNotRegistered tokens.
+   */
+  public async fetchExpoPushReceipts(
+    ticketIds: string[],
+    tokenByTicketId?: Record<string, string>
+  ): Promise<{ checked: number; errors: Array<{ ticketId: string; error: string }> }> {
+    const cleanIds = ticketIds.filter((id) => typeof id === 'string' && id.trim().length > 0);
+    if (cleanIds.length === 0) return { checked: 0, errors: [] };
+
+    const resp = await fetch('https://exp.host/--/api/v2/push/getReceipts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ ids: cleanIds }),
+    });
+    if (!resp.ok) {
+      throw new Error(`Expo getReceipts failed with HTTP ${resp.status}`);
+    }
+    const json: any = await resp.json();
+    const receipts = json?.data || {};
+    const errors: Array<{ ticketId: string; error: string }> = [];
+
+    for (const id of cleanIds) {
+      const rec = receipts[id];
+      if (!rec) continue;
+      const errCode = rec?.details?.error || (rec.status === 'error' ? rec.message || 'EXPO_RECEIPT_ERROR' : undefined);
+      this.recordPushTicketDiagnostic({
+        ticketId: id,
+        status: rec.status === 'ok' ? 'ok' : 'error',
+        receiptStatus: rec.status === 'ok' ? 'ok' : 'error',
+        errorCode: errCode,
+        checkedAtIso: new Date().toISOString(),
+      });
+      if (rec.status === 'error') {
+        errors.push({ ticketId: id, error: String(errCode || 'UNKNOWN') });
+        if (errCode === 'DeviceNotRegistered' && tokenByTicketId?.[id]) {
+          await this.unregisterInvalidOrExpiredToken(tokenByTicketId[id], 'DeviceNotRegistered');
+        }
+      }
+    }
+    return { checked: cleanIds.length, errors };
+  }
+
+  public static validateGoogleServicesConfig(
+    rawJson: any,
+    expectedProjectId: string = 'project-1a27bcbf-5ccc-437c-977',
+    expectedPackage: string = 'com.sanjuamazing.app'
+  ): { valid: boolean; reason?: string } {
+    if (!rawJson || typeof rawJson !== 'object') {
+      return { valid: false, reason: 'google-services.json is missing or invalid JSON.' };
+    }
+    const actualProject = rawJson?.project_info?.project_id;
+    if (actualProject !== expectedProjectId) {
+      return { valid: false, reason: `Firebase project_id mismatch: expected ${expectedProjectId}, got ${actualProject || 'missing'}.` };
+    }
+    const clients: any[] = Array.isArray(rawJson?.client) ? rawJson.client : [];
+    const hasPkg = clients.some((c) => c?.client_info?.android_client_info?.package_name === expectedPackage);
+    if (!hasPkg) {
+      return { valid: false, reason: `Android package ${expectedPackage} not found in google-services.json.` };
+    }
+    return { valid: true };
+  }
 }
 
 export const EmergencyPushService = new EmergencyPushServiceClass();
@@ -708,5 +783,13 @@ export interface HandsetDeliveryReceipt {
   stage: 'handset_received';
   channel: string;
   receivedAtIso: string;
+}
+
+export interface PushTicketDiagnostic {
+  ticketId: string;
+  status: 'ok' | 'error';
+  receiptStatus?: 'pending' | 'ok' | 'error';
+  errorCode?: string;
+  checkedAtIso: string;
 }
 

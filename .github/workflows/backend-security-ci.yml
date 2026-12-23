@@ -167,6 +167,17 @@ jobs:
       - name: Install Node Dependencies
         working-directory: app
         run: npm ci
+      - name: Supply Firebase Android Config (if configured in GitHub Secrets)
+        working-directory: app
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > google-services.json
+            echo "Supplied app/google-services.json from GitHub Secrets (redacted)."
+          else
+            echo "Note: GOOGLE_SERVICES_JSON_BASE64 secret not set; building without google-services.json."
+          fi
       - name: Generate Android Project (Expo Prebuild x2 Idempotency Check)
         working-directory: app
         env:
