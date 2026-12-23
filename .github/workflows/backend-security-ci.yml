@@ -242,3 +242,56 @@ jobs:
           name: wsg-01-internal-demo-apk
           path: app/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
+
+  firmware-qualification:
+    name: ESP32 Firmware Compilation & Artifact Qualification
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Arduino CLI
+        uses: arduino/setup-arduino-cli@v2
+        with:
+          version: 1.0.4
+      - name: Install Pinned ESP32 Core (3.0.7) & ArduinoJson (7.3.0)
+        run: |
+          set -eEuo pipefail
+          mkdir -p firmware-artifacts
+          arduino-cli version | tee firmware-artifacts/compiler-version.txt
+          arduino-cli config init --overwrite
+          arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install esp32:esp32@3.0.7
+          arduino-cli lib install "ArduinoJson@7.3.0"
+          arduino-cli core list | tee -a firmware-artifacts/compiler-version.txt
+          arduino-cli lib list | tee -a firmware-artifacts/compiler-version.txt
+      - name: Compile V1 Prototype & V2 Experimental Firmware Targets
+        run: |
+          set -eEuo pipefail
+          compile_target() {
+            local label="$1"
+            local fqbn="$2"
+            local sketch="$3"
+            local out_dir="firmware-artifacts/${label}"
+            mkdir -p "$out_dir"
+            echo "=== Compiling ${label} (${fqbn}) ===" | tee -a firmware-artifacts/compile-summary.txt
+            arduino-cli compile \
+              --fqbn "$fqbn" \
+              --output-dir "$out_dir" \
+              "$sketch" 2>&1 | tee "$out_dir/build.log"
+            grep -E "Sketch uses|Global variables" "$out_dir/build.log" | tee -a firmware-artifacts/compile-summary.txt || true
+          }
+
+          compile_target "v1-prototype-esp32" "esp32:esp32:esp32" "firmware/WashroomSafety_ESP32"
+          compile_target "v2-experimental-esp32" "esp32:esp32:esp32" "firmware/WashroomSafety_ESP32_V2_Experimental"
+          compile_target "v2-experimental-esp32s3" "esp32:esp32:esp32s3" "firmware/WashroomSafety_ESP32_V2_Experimental"
+
+          cp firmware/WashroomSafety_ESP32_V2_Experimental/dependency_manifest.json firmware-artifacts/
+          (cd firmware-artifacts && find . -type f \( -name "*.bin" -o -name "*.elf" -o -name "*.map" \) -print0 | sort -z | xargs -0 sha256sum > sha256sums.txt)
+          cat firmware-artifacts/sha256sums.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wsg-01-experimental-firmware-artifacts
+          path: firmware-artifacts/
+          retention-days: 14

@@ -1,18 +1,24 @@
 #pragma once
 
 /**
- * WSG-01 Phase 11B — Hardware & Pin Compatibility Configuration
+ * WSG-01 Phase 11C — Hardware & Pin Compatibility Configuration
  *
  * Isolates pin assignments between the V1 ESP32-WROOM-32 breadboard prototype
  * and future ESP32-S3 custom PCB hardware without modifying prototype firmware.
  */
 
-// Experimental OTA remains strictly disabled until physical qualification
+// Experimental OTA remains strictly disabled until signed firmware & rollback pass bench qualification
 #define WSG_OTA_EXPERIMENTAL_ENABLED 0
 
 // Prototype hardware does not include battery fuel-gauge or charger sensing
 #define WSG_BATTERY_MONITORING_SUPPORTED 0
 #define WSG_SPEAKER_AMP_SUPPORTED 0
+
+// Default monitoring thresholds (adjustable via BLE SET_CONFIG and persisted in NVS)
+#define WSG_DEFAULT_STATIONARY_CHECKIN_SEC 600UL
+#define WSG_DEFAULT_CHECKIN_GRACE_SEC      30UL
+#define WSG_DEFAULT_REPEAT_INTERVAL_SEC    30UL
+#define WSG_DEFAULT_RADAR_SENSITIVITY      7
 
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
   #define WSG_HW_MODEL              "WSG-01-S3"

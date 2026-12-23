@@ -3,29 +3,33 @@
   "version": "2.0.0-exp",
   "protocol_version": 2,
   "status": "EXPERIMENTAL_NOT_FLASHED",
+  "arduino_core": {
+    "package": "esp32:esp32",
+    "version": "3.0.7",
+    "board_manager_url": "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+  },
   "targets": [
     {
       "name": "esp32-wroom-32-prototype",
       "fqbn": "esp32:esp32:esp32",
-      "hw_rev": "WSG-01-REV1"
+      "hw_rev": "WSG-01-REV1",
+      "flash_size": "4MB",
+      "partition_scheme": "default"
     },
     {
       "name": "esp32-s3-custom-pcb",
       "fqbn": "esp32:esp32:esp32s3",
-      "hw_rev": "WSG-01-REV2-S3"
+      "hw_rev": "WSG-01-REV2-S3",
+      "flash_size": "8MB",
+      "partition_scheme": "default_8MB"
     }
   ],
   "libraries": {
-    "ArduinoJson": "^7.0.4",
-    "NimBLE-Arduino": "2.6.0",
-    "WiFiClientSecure": "esp32-core-3.x",
-    "Preferences": "esp32-core-3.x",
-    "esp_task_wdt": "esp-idf-5.x",
-    "esp_ota_ops": "esp-idf-5.x"
-  },
-  "toolchain_status": {
-    "arduino_cli": "NOT_INSTALLED_ON_WORKSTATION",
-    "platformio": "NOT_INSTALLED_ON_WORKSTATION",
-    "esp_idf": "NOT_INSTALLED_ON_WORKSTATION"
+    "ArduinoJson": "7.3.0",
+    "WiFiClientSecure": "esp32-core-3.0.7",
+    "BLE": "esp32-core-3.0.7",
+    "Preferences": "esp32-core-3.0.7",
+    "esp_task_wdt": "esp-idf-5.1",
+    "esp_ota_ops": "esp-idf-5.1"
   }
 }
