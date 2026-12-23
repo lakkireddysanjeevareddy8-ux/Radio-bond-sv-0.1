@@ -9,7 +9,7 @@ export const APP_VERSION =
 export const APP_BUILD_NUMBER =
   Constants.expoConfig?.android?.versionCode ||
   (Constants as any)?.expoConfig?.ios?.buildNumber ||
-  12;
+  14;
 
 export const APP_VERSION_STRING = `v${APP_VERSION} (Build ${APP_BUILD_NUMBER})`;
 
@@ -31,10 +31,31 @@ if (rawSupabaseUrl) {
   }
 }
 
+const rawSupabaseAnonKey = (process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '').trim();
+let supabaseKeyProjectRef: string | null = null;
+if (rawSupabaseAnonKey.startsWith('eyJ')) {
+  try {
+    const seg = rawSupabaseAnonKey.split('.')[1];
+    if (seg && typeof atob === 'function') {
+      const norm = seg.replace(/-/g, '+').replace(/_/g, '/');
+      const payload = JSON.parse(atob(norm));
+      if (typeof payload?.ref === 'string') {
+        supabaseKeyProjectRef = payload.ref;
+      }
+    }
+  } catch {}
+}
+const isKeyMismatched =
+  Boolean(supabaseKeyProjectRef) &&
+  supabaseHost !== 'UNCONFIGURED' &&
+  !supabaseHost.startsWith(`${supabaseKeyProjectRef}.`);
+
 export const BACKEND_ENVIRONMENT_INFO = {
   supabaseUrl: rawSupabaseUrl || 'UNCONFIGURED',
   supabaseHost,
   environment: backendEnv,
+  supabaseKeyProjectRef,
+  isKeyMismatched,
   build: APP_BUILD_NUMBER,
   versionString: APP_VERSION_STRING,
 };

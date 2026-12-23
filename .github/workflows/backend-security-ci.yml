@@ -220,9 +220,21 @@ jobs:
             echo "::error::EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY must be set (no silent production fallback)."
             exit 1
           fi
-          if [ "${GITHUB_REF_NAME:-}" != "main" ] && echo "$EXPO_PUBLIC_SUPABASE_URL" | grep -q "xobasrolmpmvrnjcikcq"; then
-            echo "::error::Non-main branch cannot silently build against production Supabase xobasrolmpmvrnjcikcq!"
-            exit 1
+          if [ "${GITHUB_REF_NAME:-}" != "main" ]; then
+            if echo "$EXPO_PUBLIC_SUPABASE_URL" | grep -q "xobasrolmpmvrnjcikcq"; then
+              echo "::error::Non-main branch cannot silently build against production Supabase xobasrolmpmvrnjcikcq!"
+              exit 1
+            fi
+            node -e "
+              const k = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || '';
+              if (k.startsWith('eyJ')) {
+                const p = JSON.parse(Buffer.from(k.split('.')[1], 'base64url').toString('utf8'));
+                if (p.ref && p.ref !== 'nygtmrtanrdczvaponvf') {
+                  console.error('EXPO_PUBLIC_SUPABASE_ANON_KEY ref mismatch:', p.ref);
+                  process.exit(1);
+                }
+              }
+            "
           fi
           mkdir -p ../../ci-logs
           trap 'ERR_TAIL=$(tail -n 35 ../../ci-logs/android-gradle.log 2>/dev/null | tr "\n" " "); echo "::error title=Android Gradle Build Failure::$ERR_TAIL"' ERR
