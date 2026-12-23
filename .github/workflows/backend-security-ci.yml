@@ -8,13 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       supabase_url:
-        description: 'Optional Supabase URL override (e.g. staging)'
+        description: 'Optional Supabase URL override (defaults to staging repo var)'
         required: false
-        default: 'https://xobasrolmpmvrnjcikcq.supabase.co'
+        default: ''
       supabase_anon_key:
         description: 'Optional Supabase anon/publishable key override'
         required: false
-        default: 'sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI'
+        default: ''
 
 jobs:
   mobile-unit-and-typecheck:
@@ -242,14 +242,16 @@ jobs:
           # Verify embedded Hermes JS bundle, backend URL & audio siren resources
           unzip -l "$APK" | tee ci-logs/apk-contents.txt
           grep -q "assets/index.android.bundle" ci-logs/apk-contents.txt
-          unzip -p "$APK" "assets/index.android.bundle" | grep -aq "beginStartupAttempt"
+          unzip -p "$APK" "assets/index.android.bundle" > /tmp/index.android.bundle
+          grep -a "beginStartupAttempt" /tmp/index.android.bundle > /dev/null
           if [ "${GITHUB_REF_NAME:-}" != "main" ]; then
-            unzip -p "$APK" "assets/index.android.bundle" | grep -aq "nygtmrtanrdczvaponvf.supabase.co"
-            if unzip -p "$APK" "assets/index.android.bundle" | grep -aq "xobasrolmpmvrnjcikcq.supabase.co"; then
+            grep -a "nygtmrtanrdczvaponvf.supabase.co" /tmp/index.android.bundle > /dev/null
+            if grep -a "xobasrolmpmvrnjcikcq.supabase.co" /tmp/index.android.bundle > /dev/null; then
               echo "::error::Staging APK bundle still contains production URL xobasrolmpmvrnjcikcq.supabase.co!"
               exit 1
             fi
           fi
+          rm -f /tmp/index.android.bundle
           grep -q "res/raw/wsg_siren.wav" ci-logs/apk-contents.txt
           grep -q "res/raw/emergency_siren.wav" ci-logs/apk-contents.txt
 

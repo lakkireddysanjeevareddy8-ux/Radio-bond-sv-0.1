@@ -1,41 +1,54 @@
-{
-  "cli": {
-    "version": ">= 24.7.0",
-    "appVersionSource": "remote"
-  },
-  "build": {
-    "development": {
-      "developmentClient": true,
-      "distribution": "internal",
-      "android": {
-        "buildType": "apk"
-      }
-    },
-    "preview": {
-      "distribution": "internal",
-      "autoIncrement": true,
-      "android": {
-        "buildType": "apk"
-      },
-      "env": {
-        "EXPO_PUBLIC_SUPABASE_URL": "https://xobasrolmpmvrnjcikcq.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI",
-        "SENTRY_DISABLE_AUTO_UPLOAD": "true"
-      }
-    },
-    "production": {
-      "autoIncrement": true,
-      "android": {
-        "buildType": "app-bundle"
-      },
-      "env": {
-        "EXPO_PUBLIC_SUPABASE_URL": "https://xobasrolmpmvrnjcikcq.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI",
-        "SENTRY_DISABLE_AUTO_UPLOAD": "true"
-      }
-    }
-  },
-  "submit": {
-    "production": {}
-  }
+﻿{
+    "cli":  {
+                "version":  "\u003e= 24.7.0",
+                "appVersionSource":  "remote"
+            },
+    "build":  {
+                  "development":  {
+                                      "developmentClient":  true,
+                                      "distribution":  "internal",
+                                      "android":  {
+                                                      "buildType":  "apk"
+                                                  }
+                                  },
+                  "preview":  {
+                                  "distribution":  "internal",
+                                  "autoIncrement":  true,
+                                  "android":  {
+                                                  "buildType":  "apk"
+                                              },
+                                  "env":  {
+                                              "EXPO_PUBLIC_SUPABASE_URL":  "https://nygtmrtanrdczvaponvf.supabase.co",
+                                              "EXPO_PUBLIC_SUPABASE_ANON_KEY":  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im55Z3RtcnRhbnJkY3p2YXBvbnZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTgwMDE4NTIsImV4cCI6MjExMzU3Nzg1Mn0.MbpTxTH8HNSu-4hH6T32yWOJwQYpopS7gRS93W33P-Q",
+                                              "SENTRY_DISABLE_AUTO_UPLOAD":  "true"
+                                          }
+                              },
+                  "production":  {
+                                     "autoIncrement":  true,
+                                     "android":  {
+                                                     "buildType":  "app-bundle"
+                                                 },
+                                     "env":  {
+                                                 "EXPO_PUBLIC_SUPABASE_URL":  "https://xobasrolmpmvrnjcikcq.supabase.co",
+                                                 "EXPO_PUBLIC_SUPABASE_ANON_KEY":  "sb_publishable_HMCLVIpmvtvvB5G7kkIyLw_oF1Zk1OI",
+                                                 "SENTRY_DISABLE_AUTO_UPLOAD":  "true"
+                                             }
+                                 },
+                  "staging":  {
+                                  "distribution":  "internal",
+                                  "android":  {
+                                                  "buildType":  "apk"
+                                              },
+                                  "env":  {
+                                              "EXPO_PUBLIC_SUPABASE_URL":  "https://nygtmrtanrdczvaponvf.supabase.co",
+                                              "EXPO_PUBLIC_SUPABASE_ANON_KEY":  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im55Z3RtcnRhbnJkY3p2YXBvbnZmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTgwMDE4NTIsImV4cCI6MjExMzU3Nzg1Mn0.MbpTxTH8HNSu-4hH6T32yWOJwQYpopS7gRS93W33P-Q",
+                                              "SENTRY_DISABLE_AUTO_UPLOAD":  "true"
+                                          }
+                              }
+              },
+    "submit":  {
+                   "production":  {
+
+                                  }
+               }
 }
