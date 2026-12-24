@@ -34,6 +34,157 @@ export interface CommissioningQrPayload {
 }
 
 class DeviceManagementServiceClass {
+  private cloudSyncedDeviceIds: Set<string> = new Set();
+  private inFlightCloudSyncs: Map<string, Promise<{ success: boolean; deviceId?: string; reason?: string }>> =
+    new Map();
+
+  private static isMacAddress(id: string): boolean {
+    return /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(id.trim());
+  }
+
+  private static isFabricatedToken(token: string): boolean {
+    const t = token.trim();
+    if (t.length < 32 || t.length > 256) return true;
+    if (/^(0123456789abcdef|abcdef0123456789|test|fake|dummy)/i.test(t)) return true;
+    if (/^(.)\1+$/.test(t)) return true;
+    return false;
+  }
+
+  /**
+   * Atomically registers a hardware-paired WSG-01 gadget in Supabase (`devices` +
+   * `device_secrets` via `register_paired_device_atomic`, then `device_push_tokens`).
+   * Rejects fabricated tokens, public serial/QR-only claims, and caregiver overwrites.
+   */
+  public async registerPairedDeviceToCloud(params: {
+    logicalDeviceId?: string | null;
+    bleDeviceId?: string | null;
+    pairingToken?: string | null;
+    name?: string | null;
+    room?: string | null;
+    firmwareVersion?: string | null;
+    isSharedCaregiverDevice?: boolean;
+  }): Promise<{ success: boolean; deviceId?: string; reason?: string }> {
+    const rawLogical = String(params.logicalDeviceId || '').trim();
+    const rawBle = String(params.bleDeviceId || '').trim();
+    const canonicalId =
+      rawLogical && !DeviceManagementServiceClass.isMacAddress(rawLogical)
+        ? rawLogical
+        : rawBle && !DeviceManagementServiceClass.isMacAddress(rawBle)
+        ? rawBle
+        : '';
+
+    if (!canonicalId) {
+      return {
+        success: false,
+        reason: 'LOGICAL_DEVICE_ID_REQUIRED: Waiting for verified WSG-01 device_id (cannot register raw BLE MAC as cloud ID).',
+      };
+    }
+
+    if (params.isSharedCaregiverDevice) {
+      return {
+        success: false,
+        reason: 'CAREGIVER_READ_ONLY: Caregivers cannot claim or register ownership of a shared device.',
+      };
+    }
+
+    if (!rawBle || rawBle.length < 4) {
+      return {
+        success: false,
+        reason: 'CLAIM_PROOF_REQUIRED: Verified BLE hardware peripheral proof is required.',
+      };
+    }
+
+    const token = String(params.pairingToken || '').trim();
+    if (DeviceManagementServiceClass.isFabricatedToken(token)) {
+      return {
+        success: false,
+        reason: 'FABRICATED_TOKEN_REJECTED: Valid >= 32-char hardware pairing token is required to register cloud ownership.',
+      };
+    }
+
+    const existingPromise = this.inFlightCloudSyncs.get(canonicalId);
+    if (existingPromise) {
+      return existingPromise;
+    }
+
+    const task = (async () => {
+      try {
+        const { supabase } = require('./supabaseClient');
+        const { data: userData, error: userErr } = await supabase.auth.getUser();
+        const userId = userData?.user?.id;
+        if (userErr || !userId) {
+          return { success: false, reason: 'UNAUTHENTICATED: User must be signed in for cloud registration.' };
+        }
+
+        const cleanName = String(params.name || 'Washroom Safety Guardian').trim() || 'Washroom Safety Guardian';
+        const cleanRoom = String(params.room || 'Washroom').trim() || 'Washroom';
+        const claimProof = `ble:${rawBle}:${token.slice(0, 8)}`;
+
+        const { error: atomicErr } = await supabase.rpc('register_paired_device_atomic', {
+          p_device_id: canonicalId,
+          p_raw_token: token,
+          p_claim_proof: claimProof,
+          p_name: cleanName,
+          p_room: cleanRoom,
+          p_firmware_version: params.firmwareVersion || null,
+        });
+
+        if (atomicErr) {
+          const msg = String(atomicErr.message || 'CLOUD_REGISTRATION_FAILED');
+          if (msg.includes('FORBIDDEN')) {
+            return { success: false, reason: `OWNERSHIP_CONFLICT: ${msg}` };
+          }
+          return { success: false, reason: msg };
+        }
+
+        // Bind push token to this canonical device_id after atomic ownership commit
+        try {
+          const { EmergencyPushService } = require('./EmergencyPushService');
+          await EmergencyPushService.registerForPushNotifications(canonicalId);
+        } catch {}
+
+        this.cloudSyncedDeviceIds.add(canonicalId);
+        return { success: true, deviceId: canonicalId };
+      } catch (err: any) {
+        return { success: false, reason: err?.message || 'CLOUD_REGISTRATION_FAILED' };
+      } finally {
+        this.inFlightCloudSyncs.delete(canonicalId);
+      }
+    })();
+
+    this.inFlightCloudSyncs.set(canonicalId, task);
+    return task;
+  }
+
+  /**
+   * Migrates any already-paired local owner gadgets into Supabase once authenticated.
+   */
+  public async syncExistingLocalDevicesToCloud(): Promise<void> {
+    const devState = useDeviceStore.getState();
+    for (const d of devState.devices) {
+      if (d.isShared || d.userRole === 'SHARED_VIEWER') continue;
+      const canonicalId = d.logicalDeviceId || (!DeviceManagementServiceClass.isMacAddress(d.deviceId) ? d.deviceId : '');
+      if (!canonicalId || this.cloudSyncedDeviceIds.has(canonicalId)) continue;
+      const token = await SecureTokenStorage.getDeviceToken(d.deviceId, [
+        d.logicalDeviceId,
+        d.macAddress,
+        d.name,
+        'WSG-000001',
+        'WSG001',
+      ]);
+      if (token && token.length >= 16) {
+        await this.registerPairedDeviceToCloud({
+          logicalDeviceId: canonicalId,
+          bleDeviceId: d.macAddress || d.deviceId,
+          pairingToken: token,
+          name: d.name,
+          room: d.room,
+          firmwareVersion: d.firmwareVersion,
+          isSharedCaregiverDevice: false,
+        });
+      }
+    }
+  }
   /**
    * Returns all WSG gadgets authorized under the current account without fabricating
    * serial numbers, hardware revisions, firmware versions, or warranty dates.

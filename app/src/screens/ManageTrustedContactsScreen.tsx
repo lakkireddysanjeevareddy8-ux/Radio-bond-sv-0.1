@@ -45,7 +45,11 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
   const ownedDevices = devices.filter((d) => !(d.userRole === 'SHARED_VIEWER' || d.isShared));
   const activeDevice = getActiveDevice();
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(
-    (!activeDevice?.isShared && activeDevice?.deviceId) || ownedDevices[0]?.deviceId || activeDeviceId || 'WSG-000001'
+    (!activeDevice?.isShared && (activeDevice?.logicalDeviceId || activeDevice?.deviceId)) ||
+      ownedDevices[0]?.logicalDeviceId ||
+      ownedDevices[0]?.deviceId ||
+      activeDeviceId ||
+      'WSG-000001'
   );
   const deviceId = selectedDeviceId;
 

@@ -916,8 +916,22 @@ export const AddDeviceSearchScreen: React.FC<AddDeviceSearchScreenProps> = ({
       ) {
         if (data.token && (targetDevice?.id || connectedSession?.device?.id)) {
           const mainId = targetDevice?.id || connectedSession?.device?.id || 'wsg-01';
+          const cleanTok = String(data.token).trim();
           const aliases = [connectedSession?.device?.id, connectedSession?.device?.name, data.device_id, targetDevice?.id, 'WSG-000001', 'WSG001'].filter(Boolean);
-          SecureTokenStorage.saveDeviceToken(mainId, String(data.token).trim(), aliases).catch(() => {});
+          SecureTokenStorage.saveDeviceToken(mainId, cleanTok, aliases)
+            .then(() => {
+              try {
+                const { DeviceManagementService } = require('../services/DeviceManagementService');
+                DeviceManagementService.registerPairedDeviceToCloud({
+                  logicalDeviceId: data.device_id || data.deviceId || 'WSG-000001',
+                  bleDeviceId: mainId,
+                  pairingToken: cleanTok,
+                  name: targetDevice?.name || connectedSession?.device?.name,
+                  firmwareVersion: data.fw,
+                }).catch(() => {});
+              } catch {}
+            })
+            .catch(() => {});
         }
         const normStatus = String(data.status || '').toUpperCase();
         const normState = String(data.state || '').toUpperCase();

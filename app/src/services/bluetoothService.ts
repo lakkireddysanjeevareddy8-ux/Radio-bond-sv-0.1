@@ -1768,10 +1768,35 @@ export class BluetoothService {
 
     // If device revealed pairing token during first-pairing window, save securely in SecureStore
     if (parsed?.token && typeof parsed.token === 'string' && session?.device?.id) {
+      const cleanTok = parsed.token.trim();
       const aliases = [session.device.name, parsed.device_id, parsed.deviceId, 'WSG-000001', 'WSG001'].filter(Boolean);
-      SecureTokenStorage.saveDeviceToken(session.device.id, parsed.token.trim(), aliases).catch((stErr) => {
-        logger.error('SECURE_STORE', `Could not save device token for ${session.device.id}`, logger.serializeError(stErr));
-      });
+      SecureTokenStorage.saveDeviceToken(session.device.id, cleanTok, aliases)
+        .then(() => {
+          try {
+            const { DeviceManagementService } = require('./DeviceManagementService');
+            const curDev = useDeviceStore.getState().getActiveDevice();
+            DeviceManagementService.registerPairedDeviceToCloud({
+              logicalDeviceId: parsed.device_id || parsed.deviceId || curDev?.logicalDeviceId,
+              bleDeviceId: session.device.id,
+              pairingToken: cleanTok,
+              name: curDev?.name || session.device.name,
+              room: curDev?.room,
+              firmwareVersion: parsed.fw || curDev?.firmwareVersion,
+              isSharedCaregiverDevice: Boolean(curDev?.isShared || curDev?.userRole === 'SHARED_VIEWER'),
+            }).catch(() => {});
+          } catch {}
+        })
+        .catch((stErr) => {
+          logger.error('SECURE_STORE', `Could not save device token for ${session.device.id}`, logger.serializeError(stErr));
+        });
+    }
+
+    // Backfill cloud ownership for existing locally paired owner gadgets on verified heartbeat
+    if (msg.kind === 'heartbeat') {
+      try {
+        const { DeviceManagementService } = require('./DeviceManagementService');
+        DeviceManagementService.syncExistingLocalDevicesToCloud().catch(() => {});
+      } catch {}
     }
 
     // Check for outdated protocol version
