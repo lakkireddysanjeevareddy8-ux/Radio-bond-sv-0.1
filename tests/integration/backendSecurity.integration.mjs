@@ -59,11 +59,43 @@ async function run() {
     const pendingCg = await createAuthUser('cg_pending');
     createdUserIds.push(ownerA.id, ownerB.id, activeCg.id, revokedCg.id, pendingCg.id);
 
-    // Provision Owner A's device via owner RPC and insert unclaimed device via admin
-    const claimRes = await ownerA.client.rpc('upsert_device_secret', {
+    // Verify direct client ownership-registration bypasses are blocked
+    const bypassRpcRes = await ownerA.client.rpc('upsert_device_secret', {
       p_device_id: testDeviceId,
       p_raw_token: initialSecret,
       p_claim_proof: 'AA:BB:CC:11:22:33',
+    });
+    assert.ok(bypassRpcRes.error, 'Authenticated users must not call upsert_device_secret directly');
+
+    const bypassInsertRes = await ownerA.client.from('devices').insert({
+      id: `WSG-BYPASS-${suffix}`,
+      owner_user_id: ownerA.id,
+      name: 'Bypass Unit',
+    });
+    assert.ok(bypassInsertRes.error, 'Authenticated users must not directly insert into public.devices');
+
+    const unregRes = await ownerA.client.rpc('register_paired_device_atomic', {
+      p_device_id: `WSG-UNREG-${suffix}`,
+      p_raw_token: initialSecret,
+      p_claim_proof: `ble:AA:BB:CC:11:22:33:${initialSecret.slice(0, 8)}`,
+    });
+    assert.ok(unregRes.error, 'Unregistered hardware must be rejected by register_paired_device_atomic');
+
+    // Seed server-verified manufacturing registry credential (service_role only) and claim via register_paired_device_atomic
+    const tokenSha256 = crypto.createHash('sha256').update(initialSecret).digest('hex');
+    const mfgInsert = await admin.from('manufacturing_device_registry').insert({
+      serial_number: `SN-INT-${suffix}`,
+      hardware_revision: 'WSG-01-REV1',
+      production_batch: 'BATCH-INT-01',
+      device_id: testDeviceId,
+      provisioned_token_sha256: tokenSha256,
+    });
+    assert.ifError(mfgInsert.error);
+
+    const claimRes = await ownerA.client.rpc('register_paired_device_atomic', {
+      p_device_id: testDeviceId,
+      p_raw_token: initialSecret,
+      p_claim_proof: `ble:AA:BB:CC:11:22:33:${initialSecret.slice(0, 8)}`,
     });
     assert.ifError(claimRes.error);
 
@@ -559,6 +591,7 @@ async function run() {
 
     console.log('[PASS] Real Supabase database & Edge Function security suite succeeded.');
   } finally {
+    await admin.from('manufacturing_device_registry').delete().eq('device_id', testDeviceId);
     await admin.from('devices').delete().in('id', [testDeviceId, unclaimedDeviceId]);
     for (const uid of createdUserIds) {
       await admin.auth.admin.deleteUser(uid);
