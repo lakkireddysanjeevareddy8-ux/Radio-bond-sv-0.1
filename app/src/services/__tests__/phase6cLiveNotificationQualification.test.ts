@@ -113,7 +113,7 @@ describe('Phase 6C: Live Emergency Notification Integration, Token Hygiene & Sch
     expect(m19Rb).toContain("cron.unschedule('wsg-process-emergency-escalation')");
     expect(m19Rb).toContain('DROP FUNCTION IF EXISTS public.get_staging_scheduler_status()');
 
-    expect(pgtap).toContain('SELECT plan(96);');
+    expect(pgtap).toContain('SELECT plan(105);');
     expect(pgtap).toContain('halted_acknowledged:0');
     expect(ci).toContain('19_phase6c_escalation_cron_and_readiness_rollback.sql');
     expect(ci).toContain('19_phase6c_escalation_cron_and_readiness.sql');

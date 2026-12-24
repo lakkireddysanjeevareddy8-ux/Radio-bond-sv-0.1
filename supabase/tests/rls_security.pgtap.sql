@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(96);
+SELECT plan(105);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -871,6 +871,68 @@ SELECT is(
 SELECT throws_ok(
   $$ INSERT INTO public.firmware_releases (version, fw, url, sha256) VALUES ('9.9.9', 'v9.9.9-rogue', 'https://evil.example/fw.bin', repeat('a', 64)) $$,
   '42501', NULL, 'Authenticated users cannot insert or tamper firmware_releases manifests'
+);
+
+RESET ROLE;
+
+-- 17. Phase 12 Atomic Hardware Claim Proof & Direct Registration Bypass Prevention (Assertions 97-105)
+SELECT has_column('public', 'manufacturing_device_registry', 'device_id', 'manufacturing_device_registry has device_id column');
+SELECT has_column('public', 'manufacturing_device_registry', 'provisioned_token_sha256', 'manufacturing_device_registry has provisioned_token_sha256 column');
+
+SELECT ok(
+  NOT has_function_privilege('authenticated', 'public.upsert_device_secret(text, text, text)', 'EXECUTE'),
+  'Authenticated users cannot call upsert_device_secret directly to bypass hardware claim proof'
+);
+
+INSERT INTO public.manufacturing_device_registry (serial_number, hardware_revision, production_batch, device_id, provisioned_token_sha256)
+VALUES (
+  'SN-WSG-P12-001',
+  'WSG-01-REV1',
+  'BATCH-2026-P12',
+  'WSG-PGTAP-P12',
+  encode(sha256(convert_to('9f8e7d6c5b4a39281726354453627180', 'UTF8')), 'hex')
+);
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-4111-8111-111111111111', true);
+SELECT set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","email":"ownera@wsg.test","role":"authenticated"}', true);
+
+SELECT throws_ok(
+  $$ INSERT INTO public.devices (id, owner_user_id, name, device_name) VALUES ('WSG-DIRECT-BYPASS', '11111111-1111-4111-8111-111111111111', 'Bypass', 'Bypass') $$,
+  '42501', NULL, 'Authenticated users cannot directly insert into public.devices'
+);
+
+SELECT throws_ok(
+  $$ SELECT public.register_paired_device_atomic('WSG-UNREGISTERED-99', '9f8e7d6c5b4a39281726354453627180', 'ble:WSG-UNREGISTERED-99:9f8e7d6c') $$,
+  'P0001', 'UNREGISTERED_HARDWARE: Device is not registered in the manufacturing registry',
+  'register_paired_device_atomic rejects unregistered hardware'
+);
+
+SELECT throws_ok(
+  $$ SELECT public.register_paired_device_atomic('WSG-PGTAP-P12', '0123456789abcdef0123456789abcdef', 'ble:WSG-PGTAP-P12:01234567') $$,
+  'P0001', 'FABRICATED_TOKEN_REJECTED: Fabricated or low-entropy pairing token rejected',
+  'register_paired_device_atomic rejects fabricated tokens'
+);
+
+SELECT throws_ok(
+  $$ SELECT public.register_paired_device_atomic('WSG-PGTAP-P12', 'wrongtokenvalue1234567890abcdef12', 'ble:WSG-PGTAP-P12:wrongtok') $$,
+  'P0001', 'CLAIM_PROOF_MISMATCH: Hardware token does not match manufacturing registry',
+  'register_paired_device_atomic rejects mismatched hardware credentials'
+);
+
+SELECT is(
+  (public.register_paired_device_atomic('WSG-PGTAP-P12', '9f8e7d6c5b4a39281726354453627180', 'ble:WSG-PGTAP-P12:9f8e7d6c')->>'success')::boolean,
+  true,
+  'register_paired_device_atomic succeeds with valid manufacturing registry credential and BLE claim proof'
+);
+
+SELECT set_config('request.jwt.claim.sub', '22222222-2222-4222-8222-222222222222', true);
+SELECT set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","email":"ownerb@wsg.test","role":"authenticated"}', true);
+
+SELECT throws_ok(
+  $$ SELECT public.register_paired_device_atomic('WSG-PGTAP-P12', '9f8e7d6c5b4a39281726354453627180', 'ble:WSG-PGTAP-P12:9f8e7d6c') $$,
+  'P0001', 'FORBIDDEN: Device is already owned by another account',
+  'Another account cannot claim an already-owned device even with valid hardware token'
 );
 
 RESET ROLE;

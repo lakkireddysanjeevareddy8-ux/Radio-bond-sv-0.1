@@ -1,9 +1,28 @@
 -- ============================================================================
 -- 23_phase12_atomic_hardware_claim_proof.sql
--- Phase 12: Atomic Hardware Device Ownership + Secret Registration with
--- Server-Side Claim Proof & Fabricated Token Rejection
+-- Phase 12: Manufacturing Registry Credential Columns, Direct Registration
+-- Bypass Prevention & Atomic Hardware Device Ownership + Secret Registration
 -- ============================================================================
 
+-- 1. Add missing server-verified hardware credential columns to manufacturing_device_registry
+ALTER TABLE public.manufacturing_device_registry
+    ADD COLUMN IF NOT EXISTS device_id TEXT,
+    ADD COLUMN IF NOT EXISTS provisioned_token_sha256 TEXT,
+    ADD COLUMN IF NOT EXISTS hardware_claim_enabled BOOLEAN NOT NULL DEFAULT true;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_manufacturing_device_registry_device_id
+    ON public.manufacturing_device_registry (device_id)
+    WHERE device_id IS NOT NULL;
+
+-- 2. Block direct client ownership-registration bypasses
+DROP POLICY IF EXISTS "Owners can insert their own devices" ON public.devices;
+DROP POLICY IF EXISTS "Users can insert devices they own" ON public.devices;
+REVOKE INSERT ON public.devices FROM anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.upsert_device_secret(TEXT, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.upsert_device_secret(TEXT, TEXT, TEXT) TO service_role;
+
+-- 3. Atomic, server-verified hardware claim + ownership + secret registration RPC
 CREATE OR REPLACE FUNCTION public.register_paired_device_atomic(
     p_device_id TEXT,
     p_raw_token TEXT,
@@ -26,7 +45,7 @@ DECLARE
     v_clean_room TEXT := COALESCE(NULLIF(trim(COALESCE(p_room, '')), ''), 'Washroom');
     v_owner_id UUID;
     v_hash TEXT;
-    v_mfg_hash TEXT;
+    v_mfg_record RECORD;
 BEGIN
     IF v_uid IS NULL THEN
         RAISE EXCEPTION 'UNAUTHORIZED: Authentication required';
@@ -58,15 +77,35 @@ BEGIN
 
     v_hash := encode(sha256(convert_to(v_clean_token, 'UTF8')), 'hex');
 
-    -- If a manufacturing registry entry exists with a provisioned token hash, enforce match
-    SELECT provisioned_token_sha256 INTO v_mfg_hash
+    -- Require server-verified manufacturing registry entry and matching provisioned token hash
+    SELECT id, provisioned_token_sha256, claimed_device_id, activated_at, hardware_claim_enabled
+    INTO v_mfg_record
     FROM public.manufacturing_device_registry
     WHERE device_id = v_clean_id
-    LIMIT 1;
+    FOR UPDATE;
 
-    IF v_mfg_hash IS NOT NULL AND v_mfg_hash <> '' AND v_mfg_hash IS DISTINCT FROM v_hash THEN
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'UNREGISTERED_HARDWARE: Device is not registered in the manufacturing registry';
+    END IF;
+
+    IF v_mfg_record.hardware_claim_enabled IS NOT TRUE THEN
+        RAISE EXCEPTION 'HARDWARE_CLAIM_DISABLED: Hardware claim is disabled for this device';
+    END IF;
+
+    IF v_mfg_record.provisioned_token_sha256 IS NULL OR length(trim(v_mfg_record.provisioned_token_sha256)) <> 64 THEN
+        RAISE EXCEPTION 'HARDWARE_CREDENTIAL_MISSING: Device lacks server-verified hardware credentials';
+    END IF;
+
+    IF lower(trim(v_mfg_record.provisioned_token_sha256)) IS DISTINCT FROM lower(v_hash) THEN
         RAISE EXCEPTION 'CLAIM_PROOF_MISMATCH: Hardware token does not match manufacturing registry';
     END IF;
+
+    IF v_mfg_record.claimed_device_id IS NOT NULL AND v_mfg_record.claimed_device_id <> v_clean_id THEN
+        RAISE EXCEPTION 'CONFLICT: Manufacturing registry entry is already bound to another device_id';
+    END IF;
+
+    -- Permit controlled ownership initialization/mutation inside this verified RPC
+    PERFORM set_config('wsg.allow_ownership_mutation', 'on', true);
 
     -- Lock target device row atomically
     SELECT owner_user_id INTO v_owner_id
@@ -143,6 +182,11 @@ BEGIN
         token_version = public.device_secrets.token_version + 1,
         last_rotated_at = now(),
         updated_at = now();
+
+    UPDATE public.manufacturing_device_registry
+    SET claimed_device_id = v_clean_id,
+        activated_at = COALESCE(activated_at, now())
+    WHERE id = v_mfg_record.id;
 
     RETURN jsonb_build_object(
         'success', true,

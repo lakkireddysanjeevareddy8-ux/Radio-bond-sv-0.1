@@ -60,15 +60,16 @@ export const SecureTokenStorage = {
       }
     }
 
-    // Cloud pairing recovery backup: sync token through isolated owner-only RPC (never public devices column)
+    // Cloud device ownership + secret registration via verified register_paired_device_atomic RPC
     if (syncToCloud) {
       try {
         const { data: { user } } = await supabase.auth.getUser();
         if (user) {
-          const { error: rpcError } = await supabase.rpc('upsert_device_secret', {
+          const proofTarget = aliases?.[0] || deviceId;
+          const { error: rpcError } = await supabase.rpc('register_paired_device_atomic', {
             p_device_id: deviceId,
             p_raw_token: cleanToken,
-            p_claim_proof: aliases?.[0] || deviceId,
+            p_claim_proof: `ble:${proofTarget}:${cleanToken.slice(0, 8)}`,
           });
           if (rpcError) {
             logger.warn('SECURE_STORE', `Could not sync device credential to vault for ${deviceId}: ${rpcError.message}`);

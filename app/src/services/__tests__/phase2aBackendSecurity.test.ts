@@ -212,7 +212,7 @@ class SimulatedMigration12Database {
         if (role !== 'service_role' && (role === 'anon' || !uid)) {
           return { data: null, error: { message: 'UNAUTHORIZED: Authentication required' } };
         }
-        if (fnName === 'upsert_device_secret') {
+        if (fnName === 'upsert_device_secret' || fnName === 'register_paired_device_atomic') {
           const cleanId = String(args.p_device_id || '').trim();
           const cleanToken = String(args.p_raw_token || '').trim();
           const proof = args.p_claim_proof ? String(args.p_claim_proof).trim() : '';

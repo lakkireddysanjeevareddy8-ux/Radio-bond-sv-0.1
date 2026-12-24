@@ -369,7 +369,7 @@ describe('Phase 2B Backend Hardening, Invitation Integrity & Outbox Resilience',
     expect(m13).toContain('CREATE TABLE IF NOT EXISTS public.emergency_notification_outbox');
     expect(m13).toContain('user_id::text = auth.uid()::text');
     expect(m13Rollback).toContain('DROP TRIGGER IF EXISTS trg_guard_devices_owner_update');
-    expect(pgtap).toContain('SELECT plan(96);');
+    expect(pgtap).toContain('SELECT plan(105);');
     expect(ciYaml).toContain('supabase test db');
     expect(ciYaml).toContain('backendSecurity.integration.mjs');
   });
