@@ -88,7 +88,8 @@ jobs:
             done
             echo "=== Executing pgTAP Suite ==="
             supabase test db
-            echo "=== Verifying Phase 11A, 8, 7, 6C, 5, 4, 3B, 3A.1 & 3A Rollback Parity ==="
+            echo "=== Verifying Phase 12, 11A, 8, 7, 6C, 5, 4, 3B, 3A.1 & 3A Rollback Parity ==="
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/23_phase12_atomic_hardware_claim_proof_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/22_phase11a_device_management_and_ota_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/21_phase8_device_health_history_rollback.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/20_phase7_offline_reliability_rollback.sql
@@ -107,6 +108,7 @@ jobs:
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/20_phase7_offline_reliability.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/21_phase8_device_health_history.sql
             psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/22_phase11a_device_management_and_ota.sql
+            psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -v ON_ERROR_STOP=1 -f docs/migrations/23_phase12_atomic_hardware_claim_proof.sql
           } 2>&1 | tee ci-logs/migrations-pgtap.log
       - name: Serve Edge Functions locally & run authenticated API integration tests
         env:
