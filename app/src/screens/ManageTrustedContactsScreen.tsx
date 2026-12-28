@@ -16,6 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTrustedContactStore } from '../store/useTrustedContactStore';
 import { useDeviceStore } from '../store/useDeviceStore';
 import { CaregiverInvitationService } from '../services/CaregiverInvitationService';
+import { DeviceManagementService } from '../services/DeviceManagementService';
 import { EmergencyPushService, PushReadinessSummary } from '../services/EmergencyPushService';
 import { EmailDeliveryStatus } from '../types';
 import { colors, spacing, borderRadius, typography } from '../utils/theme';
@@ -85,6 +86,13 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
   const [acceptingCode, setAcceptingCode] = useState(false);
   const [pushReadiness, setPushReadiness] = useState<PushReadinessSummary | null>(null);
   const [testingReadiness, setTestingReadiness] = useState(false);
+  const [syncingOwnership, setSyncingOwnership] = useState(false);
+  const [ownershipSyncError, setOwnershipSyncError] = useState<string | null>(null);
+
+  const selectedOwnedDevice = ownedDevices.find(
+    (d) => (d.logicalDeviceId || d.deviceId) === deviceId || d.deviceId === deviceId
+  );
+  const hasVerifiedCloudOwner = Boolean(selectedOwnedDevice?.ownerUserId);
 
   useEffect(() => {
     loadContactsForDevice(deviceId);
@@ -284,6 +292,39 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
             device.
           </Text>
         </View>
+
+        {/* Cloud Ownership Status Banner */}
+        {!isReadOnlyViewer && !hasVerifiedCloudOwner && (
+          <View style={[styles.infoCard, { backgroundColor: '#FFFBEB', borderColor: '#FDE68A', flexDirection: 'column', gap: 8 }]}>
+            <Text style={{ fontSize: 13, fontWeight: '700', color: '#92400E' }}>
+              Cloud Ownership Not Verified for {deviceId}
+            </Text>
+            <Text style={{ fontSize: 12, color: '#78350F', lineHeight: 17 }}>
+              {ownershipSyncError ||
+                'This device is not yet linked to your cloud account in Supabase devices. Verify hardware ownership via BLE pairing proof before inviting caregivers.'}
+            </Text>
+            <TouchableOpacity
+              style={{ alignSelf: 'flex-start', backgroundColor: '#D97706', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8 }}
+              disabled={syncingOwnership}
+              onPress={async () => {
+                setSyncingOwnership(true);
+                setOwnershipSyncError(null);
+                const syncRes = await DeviceManagementService.syncExistingLocalDevicesToCloud();
+                await useDeviceStore.getState().loadOwnedDevices();
+                setSyncingOwnership(false);
+                if (syncRes.errors.length > 0) {
+                  setOwnershipSyncError(syncRes.errors.map((e) => `${e.deviceId}: ${e.reason}`).join('\n'));
+                } else if (syncRes.attempted === 0) {
+                  setOwnershipSyncError('No local >=32-char BLE pairing token found for this device. Re-pair via BLE first.');
+                }
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
+                {syncingOwnership ? 'Syncing Ownership...' : 'Sync Hardware Ownership to Cloud'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Device Selector for Owners with Multiple WSG-01 Units */}
         {!isReadOnlyViewer && ownedDevices.length > 0 && (

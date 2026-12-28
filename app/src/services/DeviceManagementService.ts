@@ -137,6 +137,9 @@ class DeviceManagementServiceClass {
           return { success: false, reason: msg };
         }
 
+        // Refresh owned devices in store so ownerUserId is populated locally right away
+        await useDeviceStore.getState().loadOwnedDevices().catch(() => {});
+
         // Bind push token to this canonical device_id after atomic ownership commit
         try {
           const { EmergencyPushService } = require('./EmergencyPushService');
@@ -159,8 +162,15 @@ class DeviceManagementServiceClass {
   /**
    * Migrates any already-paired local owner gadgets into Supabase once authenticated.
    */
-  public async syncExistingLocalDevicesToCloud(): Promise<void> {
+  public async syncExistingLocalDevicesToCloud(): Promise<{
+    attempted: number;
+    synced: number;
+    errors: Array<{ deviceId: string; reason: string }>;
+  }> {
     const devState = useDeviceStore.getState();
+    let attempted = 0;
+    let synced = 0;
+    const errors: Array<{ deviceId: string; reason: string }> = [];
     for (const d of devState.devices) {
       if (d.isShared || d.userRole === 'SHARED_VIEWER') continue;
       const canonicalId = d.logicalDeviceId || (!DeviceManagementServiceClass.isMacAddress(d.deviceId) ? d.deviceId : '');
@@ -173,7 +183,8 @@ class DeviceManagementServiceClass {
         'WSG001',
       ]);
       if (token && token.length >= 16) {
-        await this.registerPairedDeviceToCloud({
+        attempted += 1;
+        const res = await this.registerPairedDeviceToCloud({
           logicalDeviceId: canonicalId,
           bleDeviceId: d.macAddress || d.deviceId,
           pairingToken: token,
@@ -182,8 +193,14 @@ class DeviceManagementServiceClass {
           firmwareVersion: d.firmwareVersion,
           isSharedCaregiverDevice: false,
         });
+        if (res.success) {
+          synced += 1;
+        } else if (res.reason) {
+          errors.push({ deviceId: canonicalId, reason: res.reason });
+        }
       }
     }
+    return { attempted, synced, errors };
   }
   /**
    * Returns all WSG gadgets authorized under the current account without fabricating
