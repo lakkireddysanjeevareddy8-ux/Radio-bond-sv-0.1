@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(105);
+SELECT plan(112);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -936,6 +936,73 @@ SELECT throws_ok(
 );
 
 RESET ROLE;
+
+-- 18. Caregiver Network Phase 1: Audit Events, Received Invitations, Decline & Leave (Assertions 106-112)
+SELECT has_table('public', 'caregiver_audit_events', 'caregiver_audit_events table exists');
+
+INSERT INTO public.device_caregiver_invitations (
+  id, device_id, owner_user_id, invitee_email, token_sha256, role, relationship, status, expires_at
+) VALUES (
+  '99999999-9999-4999-8999-999999999991',
+  'WSG-PGTAP-A',
+  '11111111-1111-4111-8111-111111111111',
+  'unrelated@wsg.test',
+  encode(sha256(convert_to('phase1-pgtap-invite-token-1234567890', 'UTF8')), 'hex'),
+  'responder',
+  'Daughter',
+  'pending',
+  now() + interval '24 hours'
+);
+
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '22222222-2222-4222-8222-222222222222', true);
+SELECT set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","email":"ownerb@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.get_my_received_invitations() WHERE invitation_id = '99999999-9999-4999-8999-999999999991'),
+  0,
+  'Owner B cannot see invitation addressed to unrelated@wsg.test'
+);
+
+SELECT throws_ok(
+  $$ SELECT public.decline_caregiver_invitation_atomic('99999999-9999-4999-8999-999999999991') $$,
+  'P0001', 'FORBIDDEN: Invitation belongs to a different account',
+  'Wrong user cannot decline another user invitation'
+);
+
+SELECT set_config('request.jwt.claim.sub', '66666666-6666-4666-8666-666666666666', true);
+SELECT set_config('request.jwt.claims', '{"sub":"66666666-6666-4666-8666-666666666666","email":"unrelated@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (SELECT count(*)::int FROM public.get_my_received_invitations() WHERE invitation_id = '99999999-9999-4999-8999-999999999991'),
+  1,
+  'Verified recipient sees pending invitation via get_my_received_invitations'
+);
+
+SELECT is(
+  (public.decline_caregiver_invitation_atomic('99999999-9999-4999-8999-999999999991')->>'status'),
+  'declined',
+  'Verified recipient can explicitly decline invitation atomically'
+);
+
+SELECT set_config('request.jwt.claim.sub', '33333333-3333-4333-8333-333333333333', true);
+SELECT set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","email":"caregiver.active@wsg.test","role":"authenticated"}', true);
+
+SELECT is(
+  (public.leave_caregiver_relationship_atomic('WSG-PGTAP-A')->>'status'),
+  'revoked',
+  'Active caregiver can leave shared device relationship atomically'
+);
+
+RESET ROLE;
+
+SELECT ok(
+  EXISTS (
+    SELECT 1 FROM public.caregiver_audit_events
+    WHERE device_id = 'WSG-PGTAP-A' AND event_type = 'caregiver_left'
+  ),
+  'caregiver_audit_events records caregiver_left lifecycle event'
+);
 
 SELECT * FROM finish();
 ROLLBACK;

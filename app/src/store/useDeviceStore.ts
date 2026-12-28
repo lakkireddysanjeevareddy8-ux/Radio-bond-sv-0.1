@@ -35,11 +35,17 @@ export interface SavedDevice {
 interface DeviceStoreState {
   devices: SavedDevice[];
   activeDeviceId: string | null;
+  currentAccountUserId: string | null;
+  sharedSyncStatus: 'idle' | 'syncing' | 'verified' | 'offline' | 'error';
+  sharedSyncError: string | null;
+  lastSharedSyncAt: string | null;
 
   // Actions
   initDeviceStore: () => Promise<void>;
   loadOwnedDevices: () => Promise<void>;
   loadSharedDevices: () => Promise<void>;
+  subscribeToMembershipChanges: () => Promise<void>;
+  unsubscribeFromMembershipChanges: () => void;
   clearAccountSessionDevices: () => void;
   transferOwnership: (deviceId: string, targetEmail: string) => Promise<{ success: boolean; error?: string }>;
   addOrUpdateDevice: (device: SavedDevice) => void;
@@ -50,6 +56,7 @@ interface DeviceStoreState {
 }
 
 const STORAGE_KEY = 'washroom_safeguard_devices_v1';
+let membershipChannel: any = null;
 
 const loadPersistedDevices = (): SavedDevice[] => {
   try {
@@ -73,9 +80,21 @@ const persistDevices = (devices: SavedDevice[]) => {
 export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
   devices: loadPersistedDevices(),
   activeDeviceId: loadPersistedDevices()[0]?.deviceId || null,
+  currentAccountUserId: null,
+  sharedSyncStatus: 'idle',
+  sharedSyncError: null,
+  lastSharedSyncAt: null,
 
   initDeviceStore: async () => {
     try {
+      const { data: { user } } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }));
+      const prevUid = get().currentAccountUserId;
+      if (user?.id && prevUid && prevUid !== user.id) {
+        get().clearAccountSessionDevices();
+      }
+      if (user?.id) {
+        set({ currentAccountUserId: user.id });
+      }
       const loaded = await storage.getJSON<SavedDevice[]>(STORAGE_KEY, []);
       const sanitizedLoaded = sanitizeSavedDevicesList<SavedDevice>(loaded);
       if (sanitizedLoaded.length > 0) {
@@ -88,7 +107,9 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
       await get().loadOwnedDevices();
       // 2. Query shared devices for authenticated caregiver
       await get().loadSharedDevices();
-      // 3. Restore hardware pairing tokens for owned devices into SecureStore
+      // 3. Subscribe to realtime caregiver membership updates
+      await get().subscribeToMembershipChanges();
+      // 4. Restore hardware pairing tokens for owned devices into SecureStore
       await SecureTokenStorage.syncOwnerDeviceTokens();
     } catch (e) {
       console.warn('[useDeviceStore] init error:', e);
@@ -151,11 +172,18 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
   },
 
   loadSharedDevices: async () => {
+    set({ sharedSyncStatus: 'syncing', sharedSyncError: null });
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user || !user.email) return;
+      if (!user || !user.email) {
+        set({ sharedSyncStatus: 'idle', sharedSyncError: null });
+        return;
+      }
 
-      const userEmail = user.email.toLowerCase().trim();
+      if (get().currentAccountUserId && get().currentAccountUserId !== user.id) {
+        get().clearAccountSessionDevices();
+      }
+      set({ currentAccountUserId: user.id });
 
       let sharedDevices: SavedDevice[] = [];
       let loadedViaRpc = false;
@@ -191,8 +219,18 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
                 isShared: true,
               } as SavedDevice;
             });
+          } else if (rpcErr && !/Unknown RPC|does not exist/i.test(String(rpcErr.message || ''))) {
+            set({
+              sharedSyncStatus: 'error',
+              sharedSyncError: rpcErr.message || 'Unable to verify shared devices.',
+            });
+            return;
           }
-        } catch {}
+        } catch (rpcThrow: any) {
+          if (!/Unknown RPC|does not exist/i.test(String(rpcThrow?.message || ''))) {
+            throw rpcThrow;
+          }
+        }
       }
 
       if (!loadedViaRpc) {
@@ -293,14 +331,63 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
         return {
           devices: merged,
           activeDeviceId: stillExists ? state.activeDeviceId : (merged[0]?.deviceId || null),
+          sharedSyncStatus: 'verified',
+          sharedSyncError: null,
+          lastSharedSyncAt: new Date().toISOString(),
         };
       });
-    } catch (e) {
+    } catch (e: any) {
       console.warn('[useDeviceStore] loadSharedDevices error:', e);
+      set({
+        sharedSyncStatus: 'offline',
+        sharedSyncError: e?.message || 'Unable to refresh shared-device authorization while offline.',
+      });
+    }
+  },
+
+  subscribeToMembershipChanges: async () => {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user?.id || typeof (supabase as any).channel !== 'function') return;
+
+      if (membershipChannel) {
+        try {
+          (supabase as any).removeChannel?.(membershipChannel);
+        } catch {}
+        membershipChannel = null;
+      }
+
+      membershipChannel = (supabase as any)
+        .channel(`wsg-caregiver-membership-${user.id}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'device_caregivers',
+            filter: `caregiver_user_id=eq.${user.id}`,
+          },
+          () => {
+            get().loadSharedDevices().catch(() => {});
+          }
+        )
+        .subscribe();
+    } catch (e) {
+      console.warn('[useDeviceStore] subscribeToMembershipChanges error:', e);
+    }
+  },
+
+  unsubscribeFromMembershipChanges: () => {
+    if (membershipChannel) {
+      try {
+        (supabase as any).removeChannel?.(membershipChannel);
+      } catch {}
+      membershipChannel = null;
     }
   },
 
   clearAccountSessionDevices: () => {
+    get().unsubscribeFromMembershipChanges();
     set((state) => {
       const preservedLocalBle = state.devices.filter(
         (d) => !d.isShared && d.connectionType === 'BLE' && d.userRole !== 'SHARED_VIEWER'
@@ -312,6 +399,10 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
       return {
         devices: preservedLocalBle,
         activeDeviceId: activePreserved,
+        currentAccountUserId: null,
+        sharedSyncStatus: 'idle',
+        sharedSyncError: null,
+        lastSharedSyncAt: null,
       };
     });
   },

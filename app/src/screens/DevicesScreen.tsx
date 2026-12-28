@@ -19,6 +19,7 @@ import {
 import { colors, typography, spacing, borderRadius } from '../utils/theme';
 import { useAppStore } from '../store/useAppStore';
 import { useDeviceStore } from '../store/useDeviceStore';
+import { useTrustedContactStore } from '../store/useTrustedContactStore';
 import { useConnectionStore } from '../store/useConnectionStore';
 import { ConnectionManager } from '../services/ConnectionManager';
 import { DeviceOnboardingScreen } from './DeviceOnboardingScreen';
@@ -1219,7 +1220,42 @@ export const DevicesScreen: React.FC = () => {
                   <Text style={{ ...typography.h3, fontSize: 13, color: colors.textPrimary, marginBottom: spacing.xs }}>
                     Shared Devices — Family Safety ({sharedCaregiverList.length})
                   </Text>
-                  {sharedCaregiverList.map(renderSectionDevice)}
+                  {useDeviceStore.getState().sharedSyncStatus === 'offline' && (
+                    <View style={{ backgroundColor: '#FEF3C7', borderColor: '#F59E0B', borderWidth: 1, borderRadius: 8, padding: 8, marginBottom: 6 }}>
+                      <Text style={{ fontSize: 11, color: '#92400E', fontWeight: '600' }}>
+                        Shared-device authorization cannot currently be refreshed offline. Showing last verified list.
+                      </Text>
+                    </View>
+                  )}
+                  {sharedCaregiverList.map((dev: any) => (
+                    <View key={dev.deviceId}>
+                      {renderSectionDevice(dev)}
+                      <TouchableOpacity
+                        style={{ alignSelf: 'flex-end', marginTop: 4, marginBottom: 6, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA' }}
+                        onPress={() => {
+                          Alert.alert(
+                            'Leave Shared Device?',
+                            `Remove your caregiver access to ${dev.name}? You will stop receiving emergency alerts for this unit.`,
+                            [
+                              { text: 'Cancel', style: 'cancel' },
+                              {
+                                text: 'Leave',
+                                style: 'destructive',
+                                onPress: async () => {
+                                  const res = await useTrustedContactStore.getState().leaveSharedDevice(dev.deviceId);
+                                  if (!res.success) {
+                                    Alert.alert('Error', res.error || 'Could not leave shared device.');
+                                  }
+                                },
+                              },
+                            ]
+                          );
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>Leave Shared Device</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
                 </View>
               )}
             </View>

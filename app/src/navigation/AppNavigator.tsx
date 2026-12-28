@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, ActivityIndicator, StyleSheet, Linking, Alert } from 'react-native';
+import { View, ActivityIndicator, StyleSheet, Linking, Alert, AppState } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -27,6 +27,8 @@ import { BathroomDesignerScreen } from '../screens/BathroomDesignerScreen';
 import { SmartSenseWizardScreen } from '../screens/SmartSenseWizardScreen';
 import { HardwareDiagnosticsScreen } from '../screens/HardwareDiagnosticsScreen';
 import { EmergencyAlertSettingsScreen } from '../screens/EmergencyAlertSettingsScreen';
+import { ReceivedInvitationsScreen } from '../screens/ReceivedInvitationsScreen';
+import { useTrustedContactStore } from '../store/useTrustedContactStore';
 import { colors } from '../utils/theme';
 
 const Tab = createBottomTabNavigator();
@@ -130,6 +132,17 @@ export const AppNavigator = () => {
       isMounted = false;
     };
   }, [initAppStore, setHasCompletedSafetyOnboarding]);
+
+  // Refresh shared-device authorization & received invitations whenever app resumes
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        useDeviceStore.getState().loadSharedDevices().catch(() => {});
+        useTrustedContactStore.getState().loadReceivedInvitations().catch(() => {});
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   // Handle single-use caregiver invitation deep links (wsg01://invite?token=... or verified https App Links)
   useEffect(() => {
@@ -307,6 +320,14 @@ export const AppNavigator = () => {
                 headerShown: true,
                 title: 'Emergency Alert Settings',
                 headerTitle: 'Emergency Alerts',
+              }}
+            />
+            <Stack.Screen
+              name="ReceivedInvitations"
+              component={ReceivedInvitationsScreen}
+              options={{
+                headerShown: false,
+                title: 'Received Invitations',
               }}
             />
           </>

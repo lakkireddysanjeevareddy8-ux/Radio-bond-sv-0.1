@@ -367,6 +367,8 @@ export async function handleCreateCaregiverInvitation(
     });
 
     // Generic anti-enumeration response: never leaks whether invitee_email already has an account!
+    // inviteUrl contains ONLY the single-use invitation token (never hardware pairing credentials)
+    // and still requires verified-email sign-in + explicit recipient acceptance.
     return jsonResponse(
       {
         success: true,
@@ -376,6 +378,7 @@ export async function handleCreateCaregiverInvitation(
         emailDeliveryStatus: dispatchSummary.accepted === 1 ? 'provider_accepted' : 'queued',
         expiresAt: expiresIso,
         cooldownUntil: cooldownIso,
+        inviteUrl: `${deepLinkBase}?token=${encodeURIComponent(rawToken)}`,
         message: 'If eligible, the caregiver invitation has been queued for secure email delivery.',
       },
       200

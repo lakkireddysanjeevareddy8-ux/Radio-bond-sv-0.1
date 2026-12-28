@@ -9,6 +9,8 @@ import {
   ActivityIndicator,
   Alert,
   Modal,
+  Share,
+  Linking,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTrustedContactStore } from '../store/useTrustedContactStore';
@@ -160,11 +162,32 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
       setRoleInput('responder');
       setShowInviteModal(false);
       const isQueued = !res.emailDeliveryStatus || res.emailDeliveryStatus === 'queued' || res.simulated;
+      const shareText = res.inviteUrl
+        ? `You have been invited as a WSG-01 caregiver for ${activeDevice?.name || deviceId}. Sign in with ${targetEmail} in the WSG-01 app and open: ${res.inviteUrl}`
+        : '';
+      const buttons: any[] = [{ text: 'OK' }];
+      if (res.inviteUrl) {
+        buttons.unshift({
+          text: 'Share via WhatsApp',
+          onPress: () => {
+            Linking.openURL(`whatsapp://send?text=${encodeURIComponent(shareText)}`).catch(() => {
+              Share.share({ message: shareText }).catch(() => {});
+            });
+          },
+        });
+        buttons.unshift({
+          text: 'Share Link',
+          onPress: () => {
+            Share.share({ message: shareText }).catch(() => {});
+          },
+        });
+      }
       Alert.alert(
         isQueued ? 'Invitation Queued' : 'Invitation Dispatched',
         isQueued
-          ? `Invitation created for ${targetEmail}. Email dispatch is queued (simulated/pending verified domain) — delivery is tracked separately below.`
-          : `An invitation email has been accepted for delivery to ${targetEmail}.`
+          ? `Invitation created for ${targetEmail}. Email dispatch is queued — you can also share the single-use invite link directly (requires verified sign-in, no hardware secrets included).`
+          : `An invitation email has been accepted for delivery to ${targetEmail}.`,
+        buttons
       );
     } else {
       setActionError(res.error || 'Failed to queue invitation.');

@@ -466,4 +466,20 @@ export interface EmergencyFeedback {
   submittedAt: string;
 }
 
+export interface ReceivedCaregiverInvitation {
+  invitationId: string;
+  deviceId: string;
+  deviceName: string;
+  room: string;
+  ownerUserId: string;
+  ownerEmail: string;
+  ownerName: string;
+  role: 'viewer' | 'responder';
+  relationship: string;
+  canViewTelemetry: boolean;
+  canAcknowledge: boolean;
+  expiresAt: string;
+  createdAt: string;
+}
+
 

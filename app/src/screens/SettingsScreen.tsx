@@ -536,6 +536,18 @@ export const SettingsScreen: React.FC = () => {
               {isSharedViewer ? 'View Connected Caregivers' : 'Manage & Invite Caregivers'}
             </Text>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.manageSharingBtn, { marginTop: 8, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4' }]}
+            onPress={() => (navigation as any)?.navigate?.('ReceivedInvitations')}
+            activeOpacity={0.85}
+            accessibilityRole="button"
+            accessibilityLabel="View Received Caregiver Invitations"
+          >
+            <Text style={[styles.manageSharingBtnText, { color: '#0F766E' }]}>
+              Received Invitations (Accept / Decline)
+            </Text>
+          </TouchableOpacity>
         </View>
 
         {/* 3. Safety Permissions & Onboarding */}

@@ -61,6 +61,7 @@ export const CaregiverInvitationService = {
     invitationId?: string;
     emailDeliveryStatus?: string;
     cooldownUntil?: string;
+    inviteUrl?: string;
     retryAfterSeconds?: number;
     error?: string;
   }> {
@@ -94,6 +95,7 @@ export const CaregiverInvitationService = {
         invitationId: data?.invitationId,
         emailDeliveryStatus: data?.emailDeliveryStatus,
         cooldownUntil: data?.cooldownUntil,
+        inviteUrl: data?.inviteUrl,
       };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Network error inviting caregiver.' };
@@ -185,6 +187,110 @@ export const CaregiverInvitationService = {
       };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Network error accepting invitation.' };
+    }
+  },
+
+  async acceptInvitationById(invitationId: string): Promise<{
+    success: boolean;
+    deviceId?: string;
+    deviceName?: string;
+    code?: string;
+    error?: string;
+  }> {
+    const cleanId = String(invitationId || '').trim();
+    if (!cleanId) {
+      return { success: false, error: 'Invitation ID is required.' };
+    }
+
+    try {
+      const { data, error } = await supabase.functions.invoke('accept-caregiver-invitation', {
+        body: { invitationId: cleanId },
+      });
+
+      if (error) {
+        const parsed = await extractEdgeError(error, 'Could not accept caregiver invitation.');
+        return { success: false, code: parsed.code, error: parsed.message };
+      }
+
+      return {
+        success: Boolean(data?.success),
+        deviceId: data?.deviceId,
+        deviceName: data?.deviceName,
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error accepting invitation.' };
+    }
+  },
+
+  async getMyReceivedInvitations(): Promise<{
+    data: import('../types').ReceivedCaregiverInvitation[];
+    error?: string;
+  }> {
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        return { data: [], error: 'Authentication required to check received invitations.' };
+      }
+      if (typeof (supabase as any).rpc !== 'function') {
+        return { data: [], error: 'Supabase client is not initialized.' };
+      }
+
+      const { data, error } = await (supabase as any).rpc('get_my_received_invitations');
+      if (error) {
+        return { data: [], error: error.message || 'Unable to load received invitations.' };
+      }
+
+      const mapped: import('../types').ReceivedCaregiverInvitation[] = (Array.isArray(data) ? data : []).map((row: any) => ({
+        invitationId: String(row.invitation_id),
+        deviceId: String(row.device_id),
+        deviceName: String(row.device_name || row.device_id),
+        room: String(row.room || 'Washroom'),
+        ownerUserId: String(row.owner_user_id),
+        ownerEmail: String(row.owner_email || ''),
+        ownerName: String(row.owner_name || 'Device Owner'),
+        role: row.role === 'viewer' ? 'viewer' : 'responder',
+        relationship: String(row.relationship || 'Family / Caregiver'),
+        canViewTelemetry: row.can_view_telemetry !== false,
+        canAcknowledge: row.can_acknowledge !== false,
+        expiresAt: String(row.expires_at),
+        createdAt: String(row.created_at),
+      }));
+
+      return { data: mapped };
+    } catch (err: any) {
+      return { data: [], error: err?.message || 'Network error loading received invitations.' };
+    }
+  },
+
+  async declineInvitation(invitationId: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const cleanId = String(invitationId || '').trim();
+      if (!cleanId) return { success: false, error: 'Invitation ID is required.' };
+      const { data, error } = await (supabase as any).rpc('decline_caregiver_invitation_atomic', {
+        p_invitation_id: cleanId,
+      });
+      if (error) {
+        return { success: false, error: error.message || 'Failed to decline invitation.' };
+      }
+      return { success: Boolean(data?.success) };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error declining invitation.' };
+    }
+  },
+
+  async leaveCaregiverRelationship(deviceId: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const cleanId = String(deviceId || '').trim();
+      if (!cleanId) return { success: false, error: 'Device ID is required.' };
+      const { data, error } = await (supabase as any).rpc('leave_caregiver_relationship_atomic', {
+        p_device_id: cleanId,
+      });
+      if (error) {
+        return { success: false, error: error.message || 'Failed to leave shared device.' };
+      }
+      return { success: Boolean(data?.success) };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Network error leaving shared device.' };
     }
   },
 

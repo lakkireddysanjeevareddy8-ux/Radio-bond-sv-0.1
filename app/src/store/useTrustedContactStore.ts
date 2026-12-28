@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { DeviceCaregiverInvitationSummary, TrustedContact } from '../types';
+import { DeviceCaregiverInvitationSummary, ReceivedCaregiverInvitation, TrustedContact } from '../types';
 import { supabase } from '../services/supabaseClient';
 import { CaregiverInvitationService } from '../services/CaregiverInvitationService';
 import { storage } from '../utils/storage';
@@ -7,22 +7,27 @@ import { storage } from '../utils/storage';
 interface TrustedContactStoreState {
   trustedContacts: TrustedContact[];
   deviceInvitations: DeviceCaregiverInvitationSummary[];
+  receivedInvitations: ReceivedCaregiverInvitation[];
   familyMembers: import('../types').DeviceCaregiverMember[];
   isLoading: boolean;
   error: string | null;
 
   loadContactsForDevice: (deviceId: string) => Promise<void>;
   loadDeviceInvitations: (deviceId: string) => Promise<void>;
+  loadReceivedInvitations: () => Promise<void>;
   loadFamilyMembers: (deviceId: string) => Promise<void>;
   sendCaregiverTestAlert: (deviceId: string, caregiverUserId?: string) => Promise<{ success: boolean; dispatchedCount?: number; message?: string; error?: string }>;
   removeCaregiverMember: (deviceId: string, caregiverUserId: string) => Promise<{ success: boolean; error?: string }>;
+  leaveSharedDevice: (deviceId: string) => Promise<{ success: boolean; error?: string }>;
+  acceptReceivedInvitation: (invitationId: string) => Promise<{ success: boolean; deviceId?: string; deviceName?: string; error?: string }>;
+  declineReceivedInvitation: (invitationId: string) => Promise<{ success: boolean; error?: string }>;
   resetStore: () => void;
   inviteContact: (
     deviceId: string,
     email: string,
     name?: string,
     options?: { relationship?: string; role?: 'viewer' | 'responder' }
-  ) => Promise<{ success: boolean; error?: string; emailDeliveryStatus?: string; simulated?: boolean }>;
+  ) => Promise<{ success: boolean; error?: string; emailDeliveryStatus?: string; inviteUrl?: string; simulated?: boolean }>;
   resendEmailInvitation: (deviceId: string, invitationId: string) => Promise<{ success: boolean; error?: string; retryAfterSeconds?: number; emailDeliveryStatus?: string }>;
   revokeEmailInvitation: (deviceId: string, invitationId: string) => Promise<{ success: boolean; error?: string }>;
   removeContact: (contactId: string) => Promise<{ success: boolean; error?: string }>;
@@ -34,6 +39,7 @@ const STORAGE_KEY_PREFIX = 'wsg_trusted_contacts_';
 export const useTrustedContactStore = create<TrustedContactStoreState>((set, get) => ({
   trustedContacts: [],
   deviceInvitations: [],
+  receivedInvitations: [],
   familyMembers: [],
   isLoading: false,
   error: null,
@@ -43,7 +49,19 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
     const { data, error } = await CaregiverInvitationService.getOwnerDeviceInvitations(deviceId);
     if (!error) {
       set({ deviceInvitations: data });
+    } else {
+      set({ error });
     }
+  },
+
+  loadReceivedInvitations: async () => {
+    set({ isLoading: true, error: null });
+    const { data, error } = await CaregiverInvitationService.getMyReceivedInvitations();
+    set({
+      receivedInvitations: data,
+      isLoading: false,
+      error: error || null,
+    });
   },
 
   loadContactsForDevice: async (deviceId: string) => {
@@ -103,64 +121,29 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
         return { success: false, error: 'Authentication required to invite trusted contacts.' };
       }
 
-      // Prefer server-side tokenized email invitation (Resend + outbox + 24h expiry) when Edge Functions are active
-      if (typeof (supabase as any).functions?.invoke === 'function') {
-        const emailRes = await CaregiverInvitationService.sendDeviceInvitation({
-          deviceId,
-          email: cleanEmail,
-          displayName: name?.trim(),
-          relationship: options?.relationship?.trim() || 'Family / Caregiver',
-          role: options?.role || 'responder',
-        });
-        if (!emailRes.success) {
-          return { success: false, error: emailRes.error || 'Could not queue caregiver invitation email.' };
-        }
-        await get().loadDeviceInvitations(deviceId);
-        return {
-          success: true,
-          emailDeliveryStatus: emailRes.emailDeliveryStatus,
-          simulated: emailRes.emailDeliveryStatus === 'queued',
-        };
+      // Authoritative server-side invitation via Edge Function (never fake offline fallback)
+      if (typeof (supabase as any).functions?.invoke !== 'function') {
+        return { success: false, error: 'Server invitation service is unavailable offline.' };
       }
-
-      const ownerId = user.id;
-
-      const newRecord = {
-        device_id: deviceId,
-        owner_user_id: ownerId,
-        contact_email: cleanEmail,
-        contact_name: name?.trim() || null,
-        status: 'pending',
-      };
-
-      const { data, error } = await supabase
-        .from('trusted_contacts')
-        .insert(newRecord)
-        .select()
-        .single();
-
-      if (error || !data) {
-        console.warn('[TrustedContacts] Supabase insert failed:', error?.message);
-        return { success: false, error: error?.message || 'Could not save trusted contact invitation.' };
-      }
-
-      const contactObj: TrustedContact = {
-        id: String(data.id),
+      const emailRes = await CaregiverInvitationService.sendDeviceInvitation({
         deviceId,
-        ownerUserId: ownerId,
-        contactEmail: cleanEmail,
-        contactName: name?.trim() || null,
-        status: 'pending',
-        createdAt: data.created_at || new Date().toISOString(),
+        email: cleanEmail,
+        displayName: name?.trim(),
+        relationship: options?.relationship?.trim() || 'Family / Caregiver',
+        role: options?.role || 'responder',
+      });
+      if (!emailRes.success) {
+        return { success: false, error: emailRes.error || 'Could not queue caregiver invitation email.' };
+      }
+      await get().loadDeviceInvitations(deviceId);
+      return {
+        success: true,
+        emailDeliveryStatus: emailRes.emailDeliveryStatus,
+        inviteUrl: emailRes.inviteUrl,
+        simulated: emailRes.emailDeliveryStatus === 'queued',
       };
-
-      const updated = [contactObj, ...get().trustedContacts.filter((c) => c.contactEmail !== cleanEmail)];
-      set({ trustedContacts: updated });
-      await storage.setJSON(STORAGE_KEY_PREFIX + deviceId, updated);
-
-      return { success: true };
     } catch (err: any) {
-      return { success: false, error: err.message || 'Failed to send invite' };
+      return { success: false, error: err?.message || 'Failed to send invite.' };
     }
   },
 
@@ -259,10 +242,42 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
     return res;
   },
 
+  leaveSharedDevice: async (deviceId: string) => {
+    const res = await CaregiverInvitationService.leaveCaregiverRelationship(deviceId);
+    if (res.success) {
+      const { useDeviceStore } = await import('./useDeviceStore');
+      await useDeviceStore.getState().loadSharedDevices();
+    }
+    return res;
+  },
+
+  acceptReceivedInvitation: async (invitationId: string) => {
+    const res = await CaregiverInvitationService.acceptInvitationById(invitationId);
+    if (res.success) {
+      set({
+        receivedInvitations: get().receivedInvitations.filter((inv) => inv.invitationId !== invitationId),
+      });
+      const { useDeviceStore } = await import('./useDeviceStore');
+      await useDeviceStore.getState().loadSharedDevices();
+    }
+    return res;
+  },
+
+  declineReceivedInvitation: async (invitationId: string) => {
+    const res = await CaregiverInvitationService.declineInvitation(invitationId);
+    if (res.success) {
+      set({
+        receivedInvitations: get().receivedInvitations.filter((inv) => inv.invitationId !== invitationId),
+      });
+    }
+    return res;
+  },
+
   resetStore: () => {
     set({
       trustedContacts: [],
       deviceInvitations: [],
+      receivedInvitations: [],
       familyMembers: [],
       isLoading: false,
       error: null,

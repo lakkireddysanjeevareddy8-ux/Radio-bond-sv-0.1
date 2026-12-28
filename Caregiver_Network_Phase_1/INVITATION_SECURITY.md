@@ -1,0 +1,8 @@
+# WSG-01 Caregiver Network Phase 1 — Invitation Security
+
+1. **Server-Side CSPRNG Tokens:** `create-caregiver-invitation` generates 32-byte cryptographically random tokens (`generateSingleUseToken`). Raw tokens are never stored in `device_caregiver_invitations`; only SHA-256 hex digests (`token_sha256`) are persisted.
+2. **24-Hour Expiration & Single-Use Enforcement:** Default `expires_at` is 24 hours. Acceptance (`accept_caregiver_invitation_v2_atomic`) locks the row `FOR UPDATE`, verifies `status = 'pending'` and `expires_at > now()`, transitions to `accepted`, and wipes queued `email_outbox.protected_token_payload`.
+3. **Verified Email & Identity Binding:** Both `accept-caregiver-invitation` and `get_my_received_invitations` / `decline_caregiver_invitation_atomic` require `email_confirmed_at IS NOT NULL` and exact normalized email match (`lower(trim(invitee_email)) = lower(trim(caller_email))`). Permanent membership is bound to `caregiver_user_id` (immutable UUID), not email.
+4. **Zero Hardware Secret Exposure:** `inviteUrl` (`wsg01://invite?token=...`) contains only the single-use invitation token, never `device_token` or Wi-Fi credentials. Possession of the link alone cannot grant access without verified-email authentication and explicit recipient acceptance.
+5. **Anti-Enumeration & Rate Limiting:** Owner creation enforces per-minute (10) and per-day (30) limits plus resend cooldowns, and never leaks whether an invitee already has an account.
+6. **No Auto-Accept on Login:** `consumePendingInviteAfterAuth` is not invoked automatically on sign-in; recipients explicitly tap Accept or Decline in `ReceivedInvitationsScreen` or the deep-link confirmation dialog.
