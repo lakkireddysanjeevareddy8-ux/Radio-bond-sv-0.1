@@ -937,14 +937,27 @@ SELECT throws_ok(
 
 RESET ROLE;
 
--- 18. Caregiver Network Phase 1: Audit Events, Received Invitations, Decline & Leave (Assertions 106-112)
+-- 18. Caregiver Network Phase 1: Audit Events, Received Invitations, Decline & Leave (Assertions 106-113)
 SELECT has_table('public', 'caregiver_audit_events', 'caregiver_audit_events table exists');
+
+INSERT INTO public.device_caregivers (
+  device_id, owner_user_id, caregiver_user_id, caregiver_email, display_name, relationship, role, status
+) VALUES (
+  'WSG-PGTAP-2C',
+  '11111111-1111-4111-8111-111111111111',
+  '33333333-3333-4333-8333-333333333333',
+  'caregiver.active@wsg.test',
+  'Active Caregiver',
+  'Family',
+  'responder',
+  'active'
+) ON CONFLICT (device_id, caregiver_user_id) DO UPDATE SET status = 'active';
 
 INSERT INTO public.device_caregiver_invitations (
   id, device_id, owner_user_id, invitee_email, token_sha256, role, relationship, status, expires_at
 ) VALUES (
   '99999999-9999-4999-8999-999999999991',
-  'WSG-PGTAP-A',
+  'WSG-PGTAP-2C',
   '11111111-1111-4111-8111-111111111111',
   'unrelated@wsg.test',
   encode(sha256(convert_to('phase1-pgtap-invite-token-1234567890', 'UTF8')), 'hex'),
@@ -989,7 +1002,7 @@ SELECT set_config('request.jwt.claim.sub', '33333333-3333-4333-8333-333333333333
 SELECT set_config('request.jwt.claims', '{"sub":"33333333-3333-4333-8333-333333333333","email":"caregiver.active@wsg.test","role":"authenticated"}', true);
 
 SELECT is(
-  (public.leave_caregiver_relationship_atomic('WSG-PGTAP-A')->>'status'),
+  (public.leave_caregiver_relationship_atomic('WSG-PGTAP-2C')->>'status'),
   'revoked',
   'Active caregiver can leave shared device relationship atomically'
 );
@@ -999,7 +1012,7 @@ RESET ROLE;
 SELECT ok(
   EXISTS (
     SELECT 1 FROM public.caregiver_audit_events
-    WHERE device_id = 'WSG-PGTAP-A' AND event_type = 'caregiver_left'
+    WHERE device_id = 'WSG-PGTAP-2C' AND event_type = 'caregiver_left'
   ),
   'caregiver_audit_events records caregiver_left lifecycle event'
 );
