@@ -190,7 +190,7 @@ describe('Phase 11A: Device Management, QR Commissioning Security & Emergency-Sa
       path.resolve(__dirname, '../../../../supabase/tests/rls_security.pgtap.sql'),
       'utf8'
     );
-    expect(pgtap).toContain('SELECT plan(112);');
+    expect(pgtap).toContain('SELECT plan(113);');
     expect(pgtap).toContain('manufacturing_device_registry');
   });
 });

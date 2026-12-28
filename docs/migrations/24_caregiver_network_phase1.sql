@@ -336,3 +336,144 @@ $$;
 
 REVOKE ALL ON FUNCTION public.leave_caregiver_relationship_atomic(TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.leave_caregiver_relationship_atomic(TEXT) TO authenticated, service_role;
+
+-- 7. Harden accept_caregiver_invitation_v2_atomic to enforce authoritative email_confirmed_at
+-- and declined-state rejection inside the privileged backend transaction
+CREATE OR REPLACE FUNCTION public.accept_caregiver_invitation_v2_atomic(
+    p_caller_user_id UUID,
+    p_caller_email TEXT,
+    p_caller_display_name TEXT,
+    p_token_sha256 TEXT,
+    p_invitation_id UUID,
+    p_now TIMESTAMPTZ
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+DECLARE
+    v_inv public.device_caregiver_invitations%ROWTYPE;
+    v_dev public.devices%ROWTYPE;
+    v_clean_email TEXT := lower(trim(COALESCE(p_caller_email, '')));
+    v_auth_email TEXT;
+    v_auth_confirmed TIMESTAMPTZ;
+BEGIN
+    SELECT lower(trim(u.email)), u.email_confirmed_at
+    INTO v_auth_email, v_auth_confirmed
+    FROM auth.users u
+    WHERE u.id = p_caller_user_id;
+
+    IF NOT FOUND OR v_auth_confirmed IS NULL OR v_auth_email IS DISTINCT FROM v_clean_email THEN
+        RETURN jsonb_build_object('error', 'EMAIL_NOT_VERIFIED', 'status_code', 403);
+    END IF;
+
+    IF trim(COALESCE(p_token_sha256, '')) <> '' THEN
+        SELECT * INTO v_inv
+        FROM public.device_caregiver_invitations
+        WHERE token_sha256 = trim(p_token_sha256)
+        FOR UPDATE;
+    ELSIF p_invitation_id IS NOT NULL THEN
+        SELECT * INTO v_inv
+        FROM public.device_caregiver_invitations
+        WHERE id = p_invitation_id
+        FOR UPDATE;
+    END IF;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('error', 'INVITATION_INVALID', 'status_code', 404);
+    END IF;
+
+    IF lower(trim(COALESCE(v_inv.invitee_email, ''))) <> v_clean_email THEN
+        RETURN jsonb_build_object('error', 'EMAIL_MISMATCH', 'status_code', 403);
+    END IF;
+
+    IF v_inv.status = 'revoked' THEN
+        RETURN jsonb_build_object('error', 'INVITATION_REVOKED', 'status_code', 403);
+    END IF;
+
+    IF v_inv.status = 'declined' THEN
+        RETURN jsonb_build_object('error', 'INVITATION_DECLINED', 'status_code', 409);
+    END IF;
+
+    IF v_inv.status = 'accepted' THEN
+        RETURN jsonb_build_object('error', 'INVITATION_ALREADY_CONSUMED', 'status_code', 409);
+    END IF;
+
+    IF v_inv.status = 'expired' OR v_inv.expires_at <= p_now THEN
+        IF v_inv.status = 'pending' THEN
+            UPDATE public.device_caregiver_invitations SET status = 'expired' WHERE id = v_inv.id;
+            UPDATE public.email_outbox
+            SET status = 'expired', protected_token_payload = NULL, updated_at = p_now
+            WHERE related_invitation_id = v_inv.id AND status IN ('queued', 'delayed');
+        END IF;
+        RETURN jsonb_build_object('error', 'INVITATION_EXPIRED', 'status_code', 410);
+    END IF;
+
+    SELECT * INTO v_dev FROM public.devices WHERE id = v_inv.device_id FOR SHARE;
+    IF NOT FOUND OR v_dev.owner_user_id IS DISTINCT FROM v_inv.owner_user_id THEN
+        RETURN jsonb_build_object('error', 'DEVICE_OWNERSHIP_CHANGED', 'status_code', 409);
+    END IF;
+
+    UPDATE public.device_caregiver_invitations
+    SET status = 'accepted',
+        consumed_at = p_now,
+        consumed_by = p_caller_user_id,
+        accepted_user_id = p_caller_user_id
+    WHERE id = v_inv.id AND status = 'pending';
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('error', 'INVITATION_ALREADY_CONSUMED', 'status_code', 409);
+    END IF;
+
+    UPDATE public.email_outbox
+    SET protected_token_payload = NULL,
+        status = CASE WHEN status IN ('queued', 'delayed') THEN 'cancelled' ELSE status END,
+        cancelled_at = CASE WHEN status IN ('queued', 'delayed') THEN p_now ELSE cancelled_at END,
+        updated_at = p_now
+    WHERE related_invitation_id = v_inv.id;
+
+    INSERT INTO public.device_caregivers (
+        device_id, owner_user_id, caregiver_user_id, caregiver_email,
+        display_name, relationship, role, can_view_telemetry, can_acknowledge,
+        status, revoked_at, revoked_by, updated_at
+    ) VALUES (
+        v_inv.device_id,
+        v_inv.owner_user_id,
+        p_caller_user_id,
+        v_clean_email,
+        COALESCE(NULLIF(trim(COALESCE(v_inv.display_name, '')), ''), NULLIF(trim(COALESCE(p_caller_display_name, '')), '')),
+        COALESCE(NULLIF(trim(COALESCE(v_inv.relationship, '')), ''), 'Family / Caregiver'),
+        CASE WHEN v_inv.role = 'viewer' THEN 'viewer' ELSE 'responder' END,
+        true,
+        (v_inv.role IS DISTINCT FROM 'viewer'),
+        'active',
+        NULL,
+        NULL,
+        p_now
+    )
+    ON CONFLICT (device_id, caregiver_user_id) DO UPDATE SET
+        owner_user_id = EXCLUDED.owner_user_id,
+        caregiver_email = EXCLUDED.caregiver_email,
+        display_name = EXCLUDED.display_name,
+        relationship = EXCLUDED.relationship,
+        role = EXCLUDED.role,
+        can_view_telemetry = EXCLUDED.can_view_telemetry,
+        can_acknowledge = EXCLUDED.can_acknowledge,
+        status = 'active',
+        revoked_at = NULL,
+        revoked_by = NULL,
+        updated_at = p_now;
+
+    RETURN jsonb_build_object(
+        'error', NULL,
+        'invitation_id', v_inv.id,
+        'device_id', v_inv.device_id,
+        'device_name', COALESCE(v_dev.device_name, v_dev.name, v_inv.device_id),
+        'role', CASE WHEN v_inv.role = 'viewer' THEN 'viewer' ELSE 'responder' END
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.accept_caregiver_invitation_v2_atomic(UUID, TEXT, TEXT, TEXT, UUID, TIMESTAMPTZ) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.accept_caregiver_invitation_v2_atomic(UUID, TEXT, TEXT, TEXT, UUID, TIMESTAMPTZ) TO service_role;

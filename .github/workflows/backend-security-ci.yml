@@ -2,9 +2,9 @@ name: WSG-01 Backend Security & Integrated Email Qualification CI
 
 on:
   pull_request:
-    branches: [main, 'phase-*']
+    branches: [main, 'phase-*', 'caregiver-network-phase-1']
   push:
-    branches: ['phase-*']
+    branches: ['phase-*', 'caregiver-network-phase-1']
   workflow_dispatch:
     inputs:
       supabase_url:

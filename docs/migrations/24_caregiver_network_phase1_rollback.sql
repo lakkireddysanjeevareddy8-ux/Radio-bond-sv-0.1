@@ -12,6 +12,12 @@ DROP FUNCTION IF EXISTS public.audit_caregiver_lifecycle_changes();
 
 DROP TABLE IF EXISTS public.caregiver_audit_events;
 
+UPDATE public.device_caregiver_invitations
+SET status = 'revoked',
+    revoked_at = COALESCE(revoked_at, declined_at, now()),
+    revoked_by = COALESCE(revoked_by, declined_by)
+WHERE status = 'declined';
+
 ALTER TABLE public.device_caregiver_invitations
     DROP CONSTRAINT IF EXISTS device_caregiver_invitations_status_check;
 

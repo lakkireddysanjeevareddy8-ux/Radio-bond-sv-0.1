@@ -176,7 +176,45 @@ describe('Caregiver Network Phase 1 — Secure Invitations, Received Invites & S
     expect(m24).toContain('CREATE OR REPLACE FUNCTION public.get_my_received_invitations()');
     expect(m24).toContain('CREATE OR REPLACE FUNCTION public.decline_caregiver_invitation_atomic(');
     expect(m24).toContain('CREATE OR REPLACE FUNCTION public.leave_caregiver_relationship_atomic(');
+    expect(m24).toContain('CREATE OR REPLACE FUNCTION public.accept_caregiver_invitation_v2_atomic(');
     expect(m24Rb).toContain('DROP TABLE IF EXISTS public.caregiver_audit_events');
     expect(m24Rb).toContain('DROP FUNCTION IF EXISTS public.leave_caregiver_relationship_atomic(TEXT)');
+    expect(m24Rb).toContain("WHERE status = 'declined'");
+  });
+
+  test('5. Concurrent account switch discards in-flight loadSharedDevices response', async () => {
+    let resolveInFlight!: (val: any) => void;
+    mockGetUser.mockResolvedValueOnce({
+      data: { user: { id: 'account-A', email: 'a@wsg.test' } },
+      error: null,
+    });
+    mockRpc.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInFlight = resolve;
+        })
+    );
+
+    const inflightPromise = useDeviceStore.getState().loadSharedDevices();
+    await Promise.resolve();
+
+    // User switches account / logs out before RPC resolves
+    useDeviceStore.getState().clearAccountSessionDevices();
+
+    resolveInFlight({
+      data: [
+        {
+          device_id: 'WSG-STALE-A',
+          owner_user_id: 'owner-1',
+          device_name: 'Stale A',
+          room: 'Bath',
+          role: 'responder',
+        },
+      ],
+      error: null,
+    });
+    await inflightPromise;
+
+    expect(useDeviceStore.getState().devices).toHaveLength(0);
   });
 });

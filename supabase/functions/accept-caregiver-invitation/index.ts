@@ -59,12 +59,8 @@ export async function handleAcceptCaregiverInvitation(
       return jsonResponse({ error: 'UNAUTHORIZED', message: 'Signed-in user with email required' }, 401);
     }
 
-    // Enforce verified email identity before granting device caregiver access
-    const isEmailVerified = Boolean(
-      caller.email_confirmed_at ||
-        caller.confirmed_at ||
-        caller.user_metadata?.email_verified === true
-    );
+    // Enforce authoritative verified email identity before granting device caregiver access
+    const isEmailVerified = Boolean(caller.email_confirmed_at);
     if (!isEmailVerified) {
       return jsonResponse(
         { error: 'EMAIL_NOT_VERIFIED', message: 'Please verify your email address before accepting caregiver access' },

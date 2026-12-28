@@ -7,7 +7,7 @@
 BEGIN;
 
 CREATE EXTENSION IF NOT EXISTS pgtap;
-SELECT plan(112);
+SELECT plan(113);
 
 -- 1. Schema, Secret Isolation & Constraint Verification
 SELECT has_table('public', 'device_secrets', 'Isolated device_secrets vault table exists');
@@ -1002,6 +1002,35 @@ SELECT ok(
     WHERE device_id = 'WSG-PGTAP-A' AND event_type = 'caregiver_left'
   ),
   'caregiver_audit_events records caregiver_left lifecycle event'
+);
+
+-- Assertion 113: Unverified email (email_confirmed_at IS NULL) is rejected by accept_caregiver_invitation_v2_atomic
+INSERT INTO auth.users (id, instance_id, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, aud, role, created_at, updated_at)
+VALUES (
+  '77777777-7777-4777-8777-777777777777',
+  '00000000-0000-0000-0000-000000000000',
+  'unverified.cg@wsg.test',
+  'hash',
+  NULL,
+  '{}',
+  '{"email_verified":true}',
+  'authenticated',
+  'authenticated',
+  now(),
+  now()
+) ON CONFLICT (id) DO NOTHING;
+
+SELECT is(
+  (public.accept_caregiver_invitation_v2_atomic(
+    '77777777-7777-4777-8777-777777777777'::uuid,
+    'unverified.cg@wsg.test',
+    'Unverified CG',
+    encode(sha256(convert_to('phase1-pgtap-invite-token-1234567890', 'UTF8')), 'hex'),
+    NULL,
+    now()
+  )->>'error'),
+  'EMAIL_NOT_VERIFIED',
+  'accept_caregiver_invitation_v2_atomic rejects unverified email_confirmed_at even if user_metadata.email_verified is true'
 );
 
 SELECT * FROM finish();
