@@ -217,4 +217,65 @@ describe('Caregiver Network Phase 1 — Secure Invitations, Received Invites & S
 
     expect(useDeviceStore.getState().devices).toHaveLength(0);
   });
+
+  test('6. Duplicate concurrent invites are deduplicated and uncertain timeout reconciles from server', async () => {
+    const { CaregiverInvitationService } = require('../CaregiverInvitationService');
+
+    let resolveSlow!: (v: any) => void;
+    mockInvoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSlow = resolve;
+        })
+    );
+
+    const p1 = CaregiverInvitationService.sendDeviceInvitation({
+      deviceId: 'WSG-000001',
+      email: 'dedupe@wsg.test',
+    });
+    const p2 = CaregiverInvitationService.sendDeviceInvitation({
+      deviceId: 'WSG-000001',
+      email: 'dedupe@wsg.test',
+    });
+
+    await Promise.resolve();
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+
+    resolveSlow({
+      data: { success: true, invitationId: 'inv-dedupe-1', emailDeliveryStatus: 'queued' },
+      error: null,
+    });
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.success).toBe(true);
+    expect(r2.success).toBe(true);
+    expect(r1.invitationId).toBe('inv-dedupe-1');
+
+    // Uncertain network failure reconciles when server has persisted the pending invite
+    mockInvoke.mockResolvedValueOnce({
+      data: null,
+      error: { message: 'Network timeout while waiting for response' },
+    });
+    mockRpc.mockResolvedValueOnce({
+      data: [
+        {
+          invitation_id: 'inv-reconciled-1',
+          device_id: 'WSG-000001',
+          invitee_email: 'reconcile@wsg.test',
+          invitation_status: 'pending',
+          email_delivery_status: 'queued',
+          expires_at: new Date(Date.now() + 86400_000).toISOString(),
+          created_at: new Date().toISOString(),
+        },
+      ],
+      error: null,
+    });
+
+    const reconciled = await CaregiverInvitationService.sendDeviceInvitation({
+      deviceId: 'WSG-000001',
+      email: 'reconcile@wsg.test',
+    });
+    expect(reconciled.success).toBe(true);
+    expect(reconciled.reconciled).toBe(true);
+    expect(reconciled.invitationId).toBe('inv-reconciled-1');
+  });
 });

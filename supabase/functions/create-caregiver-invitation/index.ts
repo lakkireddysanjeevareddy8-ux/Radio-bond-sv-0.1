@@ -336,35 +336,62 @@ export async function handleCreateCaregiverInvitation(
       outboxJob = obxRow;
     }
 
-    // 5. Opportunistic immediate dispatch (outbox retries safely if provider fails/times out)
+    // 5. Async background email dispatch in live Edge Runtime (returns HTTP 200 immediately after queuing)
     const provider =
       deps.emailProvider || new ResendEmailProvider({ apiKey: getEnv('RESEND_API_KEY') });
     const fromAddress =
       deps.fromAddress || getEnv('RESEND_FROM_EMAIL') || 'WSG-01 Safety Alerts <alerts@wsg-safety.example>';
     const replyToAddress = deps.replyToAddress || getEnv('RESEND_REPLY_TO_EMAIL') || undefined;
     const deepLinkBase = deps.deepLinkBase || getEnv('WSG_INVITE_DEEP_LINK_BASE') || 'wsg01://invite';
+    const runSyncForInjectedTest = Boolean(deps.supabase || deps.emailProvider);
 
-    const dispatchSummary = await processClaimedOutboxJobs(supabase, provider, [outboxJob], {
-      fromAddress,
-      replyToAddress,
-      appDeepLinkBase: deepLinkBase,
-      tokenEncryptionKey: tokenEncKey,
-      allowMockFallback: Boolean(deps.supabase),
-      nowMs: () => nowMs,
-    });
+    const runDispatch = async () => {
+      const dispatchStart = Date.now();
+      const summary = await processClaimedOutboxJobs(supabase, provider, [outboxJob], {
+        fromAddress,
+        replyToAddress,
+        appDeepLinkBase: deepLinkBase,
+        tokenEncryptionKey: tokenEncKey,
+        allowMockFallback: Boolean(deps.supabase),
+        nowMs: () => nowMs,
+      });
+      await supabase.from('audit_logs').insert({
+        actor_user_id: caller.id,
+        action: 'CAREGIVER_INVITATION_CREATED',
+        target_type: 'device_caregiver_invitation',
+        target_id: insertedInv.id,
+        metadata: {
+          device_id: deviceId,
+          recipient_masked: maskEmail(cleanEmail),
+          role,
+          initial_delivery_accepted: summary.accepted === 1,
+          dispatch_ms: Date.now() - dispatchStart,
+        },
+      });
+      return summary;
+    };
 
-    await supabase.from('audit_logs').insert({
-      actor_user_id: caller.id,
-      action: 'CAREGIVER_INVITATION_CREATED',
-      target_type: 'device_caregiver_invitation',
-      target_id: insertedInv.id,
-      metadata: {
-        device_id: deviceId,
-        recipient_masked: maskEmail(cleanEmail),
-        role,
-        initial_delivery_accepted: dispatchSummary.accepted === 1,
-      },
-    });
+    let emailDeliveryStatus = 'queued';
+    if (runSyncForInjectedTest) {
+      const dispatchSummary = await runDispatch();
+      emailDeliveryStatus = dispatchSummary.accepted === 1 ? 'provider_accepted' : 'queued';
+    } else {
+      const edgeRuntime = (globalThis as any).EdgeRuntime;
+      const bgPromise = runDispatch().catch((bgErr: any) => {
+        console.warn('[CreateInvite] Async outbox dispatch deferred to worker:', bgErr?.message || 'error');
+      });
+      if (edgeRuntime && typeof edgeRuntime.waitUntil === 'function') {
+        edgeRuntime.waitUntil(bgPromise);
+      }
+      console.log(
+        JSON.stringify({
+          event: 'create_caregiver_invitation_queued',
+          deviceId,
+          invitationId: insertedInv.id,
+          persistMs: Date.now() - nowMs,
+        })
+      );
+    }
 
     // Generic anti-enumeration response: never leaks whether invitee_email already has an account!
     // inviteUrl contains ONLY the single-use invitation token (never hardware pairing credentials)
@@ -375,7 +402,7 @@ export async function handleCreateCaregiverInvitation(
         invitationId: insertedInv.id,
         deviceId,
         invitationStatus: 'pending',
-        emailDeliveryStatus: dispatchSummary.accepted === 1 ? 'provider_accepted' : 'queued',
+        emailDeliveryStatus,
         expiresAt: expiresIso,
         cooldownUntil: cooldownIso,
         inviteUrl: `${deepLinkBase}?token=${encodeURIComponent(rawToken)}`,

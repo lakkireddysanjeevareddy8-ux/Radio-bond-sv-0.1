@@ -135,7 +135,8 @@ export const useTrustedContactStore = create<TrustedContactStoreState>((set, get
       if (!emailRes.success) {
         return { success: false, error: emailRes.error || 'Could not queue caregiver invitation email.' };
       }
-      await get().loadDeviceInvitations(deviceId);
+      // Refresh list in background without blocking invitation success UX
+      get().loadDeviceInvitations(deviceId).catch(() => {});
       return {
         success: true,
         emailDeliveryStatus: emailRes.emailDeliveryStatus,

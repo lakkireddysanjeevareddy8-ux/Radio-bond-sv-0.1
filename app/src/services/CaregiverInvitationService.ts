@@ -8,7 +8,50 @@ import { DeviceCaregiverInvitationSummary } from '../types';
 import { logger } from '../utils/logger';
 
 const PENDING_INVITE_TOKEN_KEY = 'wsg_pending_caregiver_invite_token';
+const INVITE_REQUEST_TIMEOUT_MS = 15_000;
 let pendingMemoryToken: string | null = null;
+const inFlightCreateInvites = new Map<string, Promise<any>>();
+
+async function invokeWithTimeout(
+  fnName: string,
+  body: Record<string, unknown>,
+  timeoutMs: number = INVITE_REQUEST_TIMEOUT_MS
+): Promise<{ data: any; error: any; timedOut: boolean; durationMs: number }> {
+  const startedAt = Date.now();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const invokePromise = supabase.functions.invoke(fnName, { body });
+    const timeoutPromise = new Promise<{ data: null; error: { message: string }; timedOut: true }>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({
+          data: null,
+          error: { message: `${fnName} timed out after ${timeoutMs}ms` },
+          timedOut: true,
+        });
+      }, timeoutMs);
+    });
+
+    const result: any = await Promise.race([
+      invokePromise.then((res: any) => ({
+        data: res?.data ?? null,
+        error: res?.error ?? null,
+        timedOut: false,
+      })),
+      timeoutPromise,
+    ]);
+
+    return {
+      data: result.data,
+      error: result.error,
+      timedOut: Boolean(result.timedOut),
+      durationMs: Date.now() - startedAt,
+    };
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
 
 async function extractEdgeError(error: any, fallbackMessage: string): Promise<{ code?: string; message: string; retryAfterSeconds?: number }> {
   try {
@@ -63,43 +106,104 @@ export const CaregiverInvitationService = {
     cooldownUntil?: string;
     inviteUrl?: string;
     retryAfterSeconds?: number;
+    reconciled?: boolean;
     error?: string;
   }> {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        return { success: false, error: 'You must be signed in to invite caregivers.' };
-      }
+    const cleanDeviceId = String(params.deviceId || '').trim();
+    const cleanEmail = String(params.email || '').trim().toLowerCase();
+    const dedupeKey = `${cleanDeviceId}::${cleanEmail}`;
 
-      const { data, error } = await supabase.functions.invoke('create-caregiver-invitation', {
-        body: {
-          deviceId: params.deviceId,
-          email: params.email.trim().toLowerCase(),
+    const existingInFlight = inFlightCreateInvites.get(dedupeKey);
+    if (existingInFlight) {
+      logger.info('INVITE', 'Deduplicated concurrent create-caregiver-invitation request', {
+        deviceId: cleanDeviceId,
+      });
+      return existingInFlight;
+    }
+
+    const task = (async () => {
+      const startedAtMs = Date.now();
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) {
+          return { success: false, error: 'You must be signed in to invite caregivers.' };
+        }
+
+        const { data, error, timedOut, durationMs } = await invokeWithTimeout('create-caregiver-invitation', {
+          deviceId: cleanDeviceId,
+          email: cleanEmail,
           displayName: params.displayName?.trim(),
           relationship: params.relationship?.trim() || 'Family / Caregiver',
           role: params.role || 'responder',
-        },
-      });
+        });
 
-      if (error) {
-        const parsed = await extractEdgeError(error, 'Failed to create caregiver invitation.');
+        logger.info('INVITE', 'create-caregiver-invitation completed', {
+          deviceId: cleanDeviceId,
+          durationMs,
+          timedOut,
+          hasError: Boolean(error),
+          hasSuccess: Boolean(data?.success),
+        });
+
+        if (error) {
+          const parsed = await extractEdgeError(error, 'Failed to create caregiver invitation.');
+          const isUncertainOutcome =
+            timedOut || /network|fetch|timeout|aborted|502|503|504/i.test(String(parsed.message || ''));
+
+          if (isUncertainOutcome) {
+            const existing = await this.getOwnerDeviceInvitations(cleanDeviceId);
+            const matched = existing.data.find(
+              (inv) =>
+                inv.inviteeEmail.toLowerCase() === cleanEmail &&
+                inv.invitationStatus === 'pending' &&
+                Date.parse(inv.createdAt) >= startedAtMs - 10_000
+            );
+            if (matched) {
+              logger.info('INVITE', 'Reconciled uncertain invitation response from server state', {
+                deviceId: cleanDeviceId,
+                invitationId: matched.invitationId,
+                durationMs: Date.now() - startedAtMs,
+              });
+              return {
+                success: true,
+                invitationId: matched.invitationId,
+                emailDeliveryStatus: matched.emailDeliveryStatus,
+                cooldownUntil: matched.cooldownUntil || undefined,
+                reconciled: true,
+              };
+            }
+          }
+
+          return {
+            success: false,
+            retryAfterSeconds: parsed.retryAfterSeconds,
+            error: timedOut
+              ? 'Invitation request timed out after 15 seconds. Please check your connection and try again.'
+              : parsed.message,
+          };
+        }
+
         return {
-          success: false,
-          retryAfterSeconds: parsed.retryAfterSeconds,
-          error: parsed.message,
+          success: Boolean(data?.success),
+          invitationId: data?.invitationId,
+          emailDeliveryStatus: data?.emailDeliveryStatus,
+          cooldownUntil: data?.cooldownUntil,
+          inviteUrl: data?.inviteUrl,
         };
+      } catch (err: any) {
+        logger.warn('INVITE', 'create-caregiver-invitation exception', {
+          deviceId: cleanDeviceId,
+          durationMs: Date.now() - startedAtMs,
+          message: err?.message || 'error',
+        });
+        return { success: false, error: err?.message || 'Network error inviting caregiver.' };
+      } finally {
+        inFlightCreateInvites.delete(dedupeKey);
       }
+    })();
 
-      return {
-        success: Boolean(data?.success),
-        invitationId: data?.invitationId,
-        emailDeliveryStatus: data?.emailDeliveryStatus,
-        cooldownUntil: data?.cooldownUntil,
-        inviteUrl: data?.inviteUrl,
-      };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Network error inviting caregiver.' };
-    }
+    inFlightCreateInvites.set(dedupeKey, task);
+    return task;
   },
 
   async resendDeviceInvitation(invitationId: string): Promise<{

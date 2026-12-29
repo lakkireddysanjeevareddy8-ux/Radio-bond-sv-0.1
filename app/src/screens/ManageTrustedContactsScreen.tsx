@@ -124,30 +124,37 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
 
   const handleResendEmail = async (invitationId: string, inviteeEmail: string) => {
     setResendingId(invitationId);
-    const res = await resendEmailInvitation(deviceId, invitationId);
-    setResendingId(null);
-    if (res.success) {
-      Alert.alert('Invitation Resent', `A fresh 24-hour invitation email has been queued for ${inviteeEmail}.`);
-    } else {
-      Alert.alert('Cannot Resend Yet', res.error || 'Please wait for the resend cooldown before trying again.');
+    try {
+      const res = await resendEmailInvitation(deviceId, invitationId);
+      if (res.success) {
+        Alert.alert('Invitation Resent', `A fresh 24-hour invitation email has been queued for ${inviteeEmail}.`);
+      } else {
+        Alert.alert('Cannot Resend Yet', res.error || 'Please wait for the resend cooldown before trying again.');
+      }
+    } finally {
+      setResendingId(null);
     }
   };
 
   const handleAcceptByCode = async () => {
     if (!codeInput.trim()) return;
     setAcceptingCode(true);
-    const res = await CaregiverInvitationService.acceptInvitationByToken(codeInput.trim());
-    setAcceptingCode(false);
-    if (res.success) {
-      setCodeInput('');
-      await useDeviceStore.getState().loadSharedDevices();
-      Alert.alert('Caregiver Access Active', `You are now linked to ${res.deviceName || 'this WSG-01 device'} without Bluetooth pairing.`);
-    } else {
-      Alert.alert('Invitation Error', res.error || 'Could not accept invitation code.');
+    try {
+      const res = await CaregiverInvitationService.acceptInvitationByToken(codeInput.trim());
+      if (res.success) {
+        setCodeInput('');
+        await useDeviceStore.getState().loadSharedDevices();
+        Alert.alert('Caregiver Access Active', `You are now linked to ${res.deviceName || 'this WSG-01 device'} without Bluetooth pairing.`);
+      } else {
+        Alert.alert('Invitation Error', res.error || 'Could not accept invitation code.');
+      }
+    } finally {
+      setAcceptingCode(false);
     }
   };
 
   const handleSendInvite = async () => {
+    if (submitting) return;
     if (!emailInput.trim()) {
       setActionError('Please enter an email address.');
       return;
@@ -156,77 +163,86 @@ export const ManageTrustedContactsScreen: React.FC<ManageTrustedContactsScreenPr
     setSubmitting(true);
     setActionError(null);
 
-    const targetEmail = emailInput.trim();
-    const res = await inviteContact(deviceId, targetEmail, nameInput, {
-      relationship: relationshipInput,
-      role: roleInput,
-    });
-    setSubmitting(false);
+    try {
+      const targetEmail = emailInput.trim();
+      const res = await inviteContact(deviceId, targetEmail, nameInput, {
+        relationship: relationshipInput,
+        role: roleInput,
+      });
 
-    if (res.success) {
-      setEmailInput('');
-      setNameInput('');
-      setRelationshipInput('Family / Caregiver');
-      setRoleInput('responder');
-      setShowInviteModal(false);
-      const isQueued = !res.emailDeliveryStatus || res.emailDeliveryStatus === 'queued' || res.simulated;
-      const shareText = res.inviteUrl
-        ? `You have been invited as a WSG-01 caregiver for ${activeDevice?.name || deviceId}. Sign in with ${targetEmail} in the WSG-01 app and open: ${res.inviteUrl}`
-        : '';
-      const buttons: any[] = [{ text: 'OK' }];
-      if (res.inviteUrl) {
-        buttons.unshift({
-          text: 'Share via WhatsApp',
-          onPress: () => {
-            Linking.openURL(`whatsapp://send?text=${encodeURIComponent(shareText)}`).catch(() => {
+      if (res.success) {
+        setEmailInput('');
+        setNameInput('');
+        setRelationshipInput('Family / Caregiver');
+        setRoleInput('responder');
+        setShowInviteModal(false);
+        const isQueued = !res.emailDeliveryStatus || res.emailDeliveryStatus === 'queued' || res.simulated;
+        const shareText = res.inviteUrl
+          ? `You have been invited as a WSG-01 caregiver for ${activeDevice?.name || deviceId}. Sign in with ${targetEmail} in the WSG-01 app and open: ${res.inviteUrl}`
+          : '';
+        const buttons: any[] = [{ text: 'OK' }];
+        if (res.inviteUrl) {
+          buttons.unshift({
+            text: 'Share via WhatsApp',
+            onPress: () => {
+              Linking.openURL(`whatsapp://send?text=${encodeURIComponent(shareText)}`).catch(() => {
+                Share.share({ message: shareText }).catch(() => {});
+              });
+            },
+          });
+          buttons.unshift({
+            text: 'Share Link',
+            onPress: () => {
               Share.share({ message: shareText }).catch(() => {});
-            });
-          },
-        });
-        buttons.unshift({
-          text: 'Share Link',
-          onPress: () => {
-            Share.share({ message: shareText }).catch(() => {});
-          },
-        });
+            },
+          });
+        }
+        Alert.alert(
+          isQueued ? 'Invitation Queued' : 'Invitation Dispatched',
+          isQueued
+            ? `Invitation created for ${targetEmail}. Email dispatch is queued — you can also share the single-use invite link directly (requires verified sign-in, no hardware secrets included).`
+            : `An invitation email has been accepted for delivery to ${targetEmail}.`,
+          buttons
+        );
+      } else {
+        setActionError(res.error || 'Failed to queue invitation.');
       }
-      Alert.alert(
-        isQueued ? 'Invitation Queued' : 'Invitation Dispatched',
-        isQueued
-          ? `Invitation created for ${targetEmail}. Email dispatch is queued — you can also share the single-use invite link directly (requires verified sign-in, no hardware secrets included).`
-          : `An invitation email has been accepted for delivery to ${targetEmail}.`,
-        buttons
-      );
-    } else {
-      setActionError(res.error || 'Failed to queue invitation.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleSendOwnerCaregiverTest = async () => {
     setSendingTestAlert(true);
-    const res = await sendCaregiverTestAlert(deviceId);
-    setSendingTestAlert(false);
-    Alert.alert(
-      res.success ? 'Caregiver Test Alert Sent' : 'Test Alert Not Dispatched',
-      res.message || res.error || 'Done.'
-    );
+    try {
+      const res = await sendCaregiverTestAlert(deviceId);
+      Alert.alert(
+        res.success ? 'Caregiver Test Alert Sent' : 'Test Alert Not Dispatched',
+        res.message || res.error || 'Done.'
+      );
+    } finally {
+      setSendingTestAlert(false);
+    }
   };
 
   const handleRunReadinessCheck = async () => {
     setTestingReadiness(true);
-    await EmergencyPushService.registerForPushNotifications(deviceId);
-    const summary = await EmergencyPushService.getPushReadinessSummary();
-    setPushReadiness(summary);
-    const testRes = await EmergencyPushService.triggerCaregiverReadinessTestNotification(
-      activeDevice?.name || deviceId
-    );
-    setTestingReadiness(false);
-    Alert.alert(
-      testRes.success ? 'Notification Readiness Verified' : 'Notification Setup Needed',
-      testRes.success
-        ? 'This phone is ready to receive caregiver emergency alerts.'
-        : testRes.error || 'Enable notifications in phone settings.'
-    );
+    try {
+      await EmergencyPushService.registerForPushNotifications(deviceId);
+      const summary = await EmergencyPushService.getPushReadinessSummary();
+      setPushReadiness(summary);
+      const testRes = await EmergencyPushService.triggerCaregiverReadinessTestNotification(
+        activeDevice?.name || deviceId
+      );
+      Alert.alert(
+        testRes.success ? 'Notification Readiness Verified' : 'Notification Setup Needed',
+        testRes.success
+          ? 'This phone is ready to receive caregiver emergency alerts.'
+          : testRes.error || 'Enable notifications in phone settings.'
+      );
+    } finally {
+      setTestingReadiness(false);
+    }
   };
 
   const handleConfirmRemove = (id: string, email: string) => {
